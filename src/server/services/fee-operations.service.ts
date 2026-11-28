@@ -12,6 +12,7 @@ import { AuthorizationError, ExternalServiceError, NotFoundError, ValidationErro
 import { logger } from '@/src/server/lib/logger'
 import { hasTelegramChannel, sendTelegramMessage, sendTelegramPhoto } from '@/src/server/services/telegram.service'
 import { FeeReceiptsService } from '@/src/server/services/fee-receipts.service'
+import { resolveResumeBaseFee } from './fee-resume'
 import type {
   DevelopmentFundExpenseInput,
   EditMonthlyFeeInput,
@@ -1961,6 +1962,7 @@ export class FeeOperationsService {
           joinDate: athlete.joinDate || '',
           amount: nonBillableStatus(status) ? 0 : amount,
           originalAmount: baseAmount,
+          baseMonthlyFee: normalizeAmount(billingProfile?.monthly_fee ?? athlete.monthlyFee),
           creditApplied: nonBillableStatus(status) ? 0 : creditApplied,
           status,
           metadata: (row?.metadata as Record<string, unknown> | null) || {},
@@ -2948,9 +2950,23 @@ export class FeeOperationsService {
       const resumeValue = periodValue(targetYear, month)
       const before = await getBillingProfile(skfId)
       const existingFee = normalizeAmount(before?.monthly_fee ?? athlete.monthlyFee)
-      const monthlyFee = normalizeAmount(input.monthlyFee) > 0
-        ? normalizeAmount(input.monthlyFee)
-        : existingFee
+      const resumeRows = await getFeeRows({ skfId, feeType: 'monthly', month, year: targetYear })
+      const resumeRow = resumeRows.find((row) => !String(row.source_key || '').trim())
+      const resumeManualEdit = resumeRow?.metadata?.manualFeeEdit as Record<string, unknown> | undefined
+      const requestedFee = normalizeAmount(input.monthlyFee)
+      const resumeManualEditAmount = resumeManualEdit ? normalizeAmount(resumeManualEdit.amount) : 0
+      const resumeOverride = temporaryMonthlyFeeOverride(skfId, 'monthly', month, targetYear, {
+        status: resumeRow?.status,
+        sourceKey: resumeRow?.source_key,
+        metadata: resumeRow?.metadata,
+      })
+      // Month-specific manual edits and temporary overrides must never become the base fee.
+      const monthlyFee = resolveResumeBaseFee({
+        requestedFee,
+        existingFee,
+        manualEditAmount: resumeManualEditAmount,
+        overrideAmount: resumeOverride ? normalizeAmount(resumeOverride.amount) : null,
+      })
       const reason = input.reason || 'Student resumed billing; fee tracking restarted from selected month.'
 
       const after = await this.updateBilling(session, skfId, {

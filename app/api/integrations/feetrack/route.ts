@@ -755,6 +755,7 @@ function mapStudent(
     monthStatus,
     joinMonth: joined && Number.isFinite(joined.getTime()) ? joined.getMonth() : 0,
     originalFee: readAmount(row.originalAmount),
+    baseMonthlyFee: readAmount(row.baseMonthlyFee),
     creditApplied: readAmount(row.creditApplied),
     trainingMonths: readAmount(row.trainingMonths),
     trainingExperience: String(row.trainingExperience || ''),
