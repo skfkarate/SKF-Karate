@@ -10,6 +10,8 @@ import {
 import { resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import { getPublicSenseisLive } from '@/lib/server/repositories/senseis-live'
 import { normaliseEventTier, normaliseResult } from '@/lib/utils/points'
+import { filterPublicAchievements } from '@/lib/utils/athlete-achievements'
+import { compareRankingEntries } from '@/lib/utils/rankings'
 import { formatLocaleDate } from '@/lib/utils/format-date'
 import JsonLdScript from '@/components/JsonLdScript'
 import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
@@ -110,7 +112,7 @@ function ProfileSvg({ size = 60 }: { size?: number }) {
 function buildTournamentAchievements(publicAthletes: PublicAthlete[]): TournamentAchievement[] {
   return publicAthletes
     .flatMap((athlete) =>
-      (athlete.achievements || [])
+      filterPublicAchievements(athlete.achievements)
         .filter((achievement) => achievement.type?.startsWith('tournament'))
         .map((achievement, index) => ({
           id: achievement.id || `${athlete.id}-${index}`,
@@ -202,7 +204,7 @@ export default async function HonoursPage() {
   const danHolders = senseiDanHolders.length > 0 ? senseiDanHolders : athleteDanHolders
 
   const top3 = [...filteredSnapshots]
-    .sort((a, b) => Number(b.totalPoints || 0) - Number(a.totalPoints || 0))
+    .sort(compareRankingEntries)
     .slice(0, 3)
     .map((snapshot) => ({
       ...snapshot,

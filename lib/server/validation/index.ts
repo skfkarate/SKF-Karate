@@ -18,10 +18,10 @@ import {
 const ATHLETE_GENDERS = new Set(['male', 'female', 'other'])
 const ATHLETE_STATUSES = new Set(['active', 'inactive', 'alumni'])
 const BELT_VALUES = new Set(BELTS.map((belt) => belt.colour))
-const ATHLETE_BELT_ALIASES = new Map([
-  ['green', 'green-i'],
-  ['brown', 'brown-i'],
-])
+// Legacy bare values ("green", "brown") are ambiguous between intermediate
+// grades. They are rejected explicitly rather than silently mapped, so an
+// administrator must choose the actual grade.
+const AMBIGUOUS_LEGACY_BELTS = new Set(['green', 'brown'])
 const TOURNAMENT_LEVEL_VALUES = new Set(TOURNAMENT_LEVELS)
 const EXTENDED_TOURNAMENT_LEVEL_VALUES = new Set([
   ...TOURNAMENT_LEVELS,
@@ -230,7 +230,14 @@ function athleteBeltValue(value: unknown, label: string) {
     .toLowerCase()
     .replace(/\s+/g, '-')
     .replace(/-belt$/, '')
-  const canonical = ATHLETE_BELT_ALIASES.get(normalized) || normalized
+  const canonical = normalized
+
+  if (AMBIGUOUS_LEGACY_BELTS.has(canonical)) {
+    throw new ApiError(
+      400,
+      `${label} "${String(value)}" is ambiguous. Choose a specific grade: ${canonical === 'green' ? 'Green II or Green I' : 'Brown III, Brown II, or Brown I'}.`
+    )
+  }
 
   if (!BELT_VALUES.has(canonical)) {
     throw new ApiError(400, `${label} is invalid.`)
@@ -836,6 +843,7 @@ export function validateTournamentPayload(payload: unknown) {
       max: 80,
     }),
     isPublished: booleanValue(value.isPublished, false),
+    isResultsPublished: booleanValue(value.isResultsPublished, false),
     isFeatured: booleanValue(value.isFeatured, false),
     showInJourney: booleanValue(value.showInJourney, false),
     participants,

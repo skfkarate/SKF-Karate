@@ -1,14 +1,22 @@
 import { revalidatePath, revalidateTag } from 'next/cache'
+import crypto from 'node:crypto'
 import { NextResponse } from 'next/server'
 
-import { redeemPoints } from '@/lib/points/pointsService'
 import { getPortalSession } from '@/lib/server/auth/portal'
 import { buildPreparedShopOrder } from '@/lib/shop/logic'
 import { SHOP_PRODUCTS_CACHE_TAG } from '@/lib/shop/cache'
-import type { ShopCheckoutActor, ShopOrderAddress, ShopOrderItem } from '@/lib/shop/types'
+import type { ShopCheckoutActor, ShopOrder, ShopOrderAddress, ShopOrderItem } from '@/lib/shop/types'
 import { ApiError, readJsonBody } from '@/lib/server/api'
 import { getAthleteBySkfIdLive } from '@/lib/server/repositories/athletes-live'
-import { getProducts, placeShopOrder } from '@/lib/server/repositories/shop'
+import { getProducts, getShopOrderById, placeShopOrder } from '@/lib/server/repositories/shop'
+import {
+  redeemAndPlaceOrder,
+  type ShopCheckoutMode,
+} from '@/lib/server/repositories/shop-redemption-atomic'
+import {
+  getRedemptionRecovery,
+  reconcileStaleShopRedemptions,
+} from '@/lib/server/repositories/shop-redemption-recovery'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import {
   shopOrderAddressSchema,
@@ -26,6 +34,37 @@ export const POST = withRoute(
   async ({ request }) => {
     const payload = shopOrderBodySchema.parse(await readJsonBody(request))
     const actor = await getShopActor(request)
+
+    const idempotencyKey = payload.idempotencyKey?.trim()
+    const orderId = idempotencyKey ? createIdempotentOrderId(idempotencyKey) : createOrderId()
+
+    if (idempotencyKey) {
+      const existingOrder = await getShopOrderById(orderId)
+      if (existingOrder) {
+        return NextResponse.json({
+          success: true,
+          orderId,
+          order: existingOrder,
+          customerType: existingOrder.customerType,
+          sheetSaved: false,
+          feeLedgerRecorded: false,
+          replay: true,
+        })
+      }
+
+      // A previous attempt deducted points but crashed before the order row was
+      // written. Do not redeem again: the durable row is the retry guard. The
+      // sweeper will refund the orphaned deduction, then the client can retry.
+      const recovery = await getRedemptionRecovery(orderId)
+      if (recovery && (recovery.status === 'pending' || recovery.status === 'reversing')) {
+        throw new ApiError(
+          409,
+          'This checkout is still being confirmed. Wait a moment and retry; points will not be deducted twice.'
+        )
+      }
+    }
+
+    await maybeReconcileStaleRedemptions()
 
     const products = await getProducts()
     const availablePoints =
@@ -54,7 +93,6 @@ export const POST = withRoute(
       ? createPickupAddress(actor)
       : createCampPickupAddress(payload?.address)
 
-    const orderId = createOrderId()
     // 1. Send to Telegram orders channel
 
     try {
@@ -81,110 +119,217 @@ export const POST = withRoute(
       logger.warn('shop.order.telegram_failed', { orderId, error })
     }
 
-    if (preparedOrder.pointsUsed > 0 && actor.skfId) {
-      const redemption = await redeemPoints(actor.skfId, preparedOrder.pointsUsed, 'SHOP_REDEMPTION', {
+    if (actor.authenticated && actor.skfId) {
+      // Preferred path: one statement does the debit, the order and the durable
+      // debit evidence. There is no window in which points can be deducted
+      // without an order, or an order exist without its debit.
+      const atomic = await redeemAndPlaceOrder({
         orderId,
-      })
-
-      if ('error' in redemption) {
-        throw new ApiError(409, redemption.error)
-      }
-    }
-
-    let order
-    try {
-      order = await placeShopOrder({
-        orderId,
-        actor,
+        skfId: actor.skfId,
         customerName: address.fullName,
         customerPhone: address.phone || null,
         customerType: actor.authenticated ? 'athlete' : 'guest',
-        items: preparedOrder.items,
+        items: preparedOrder.items as ShopOrderItem[],
         subtotal: preparedOrder.subtotal,
         shippingFee: preparedOrder.shippingFee,
         total: preparedOrder.total,
         discount: preparedOrder.discount,
         pointsUsed: preparedOrder.pointsUsed,
-        promoCode: preparedOrder.promoCode,
+        promoCode: preparedOrder.promoCode ?? null,
         status: preparedOrder.status,
         fulfillmentMethod: 'dojo-pickup',
         address,
+        idempotencyKey,
       })
-    } catch (error) {
-      logger.error('shop.order.db_placement_failed', { orderId, error })
-      throw new ApiError(503, 'Could not save the shop order. Please try again.')
-    }
 
-    await sendFeeTrackPushNotification({
-      title: 'New Shop Order',
-      body: `${address.fullName} • ₹${preparedOrder.total.toLocaleString('en-IN')} • ${preparedOrder.items.length} item${preparedOrder.items.length === 1 ? '' : 's'}`,
-      url: '/shop',
-      tag: `shop-${orderId}`,
-    })
+      if (atomic.mode === 'atomic') {
+        if (!atomic.placed) {
+          throw new ApiError(
+            atomic.reason === 'insufficient_points' || atomic.reason === 'insufficient_stock' ? 409 : 400,
+            atomic.reason === 'insufficient_points'
+              ? 'You do not have enough reward points for this checkout.'
+              : atomic.reason === 'insufficient_stock'
+                ? 'That item is no longer available in the quantity requested.'
+                : atomic.reason === 'price_mismatch'
+                  ? 'The item price changed. Please reload the shop and try again.'
+                  : 'The checkout could not be completed. Please try again.'
+          )
+        }
 
-    let feeLedgerRecorded = false
-    if (actor.authenticated && actor.skfId && preparedOrder.total > 0) {
-      try {
-        const feeResult = await FeeOperationsService.recordPaidSourcePayment({
-          skfId: actor.skfId,
-          feeType: 'other',
-          amount: preparedOrder.total,
-          paymentMethod: 'upi_qr',
-          paymentReference: orderId,
-          notes: 'Recorded automatically from athlete shop checkout.',
-          sourceKey: `shop:${orderId}`,
-          sourceType: 'shop_order',
-          sourceId: orderId,
-          sourceLabel: buildShopFeeSourceLabel(orderId, preparedOrder.items),
-          branchSnapshot: actor.branch || null,
-          verifiedBy: 'Shop Checkout',
-          metadata: {
-            orderId,
-            orderStatus: preparedOrder.status,
-            fulfillmentMethod: 'dojo-pickup',
-            subtotal: preparedOrder.subtotal,
-            shippingFee: preparedOrder.shippingFee,
-            discount: preparedOrder.discount,
-            pointsUsed: preparedOrder.pointsUsed,
-            promoCode: preparedOrder.promoCode,
-            items: preparedOrder.items.map((item) => ({
-              productId: item.productId,
-              variantId: item.variantId,
-              name: item.name,
-              size: item.size,
-              quantity: item.quantity,
-              unitPrice: item.unitPrice,
-              lineTotal: item.lineTotal,
-            })),
-          },
+        const placedOrder = await getShopOrderById(orderId)
+        if (!placedOrder) {
+          throw new ApiError(503, 'The order was placed but could not be read back.')
+        }
+
+        const atomicLedger = await finishShopOrder(placedOrder, preparedOrder, address, {
+          orderId,
+          skfId: actor.skfId ?? null,
+          authenticated: actor.authenticated,
+          branch: actor.branch || null,
+          subtotal: preparedOrder.subtotal,
+          shippingFee: preparedOrder.shippingFee,
+          discount: preparedOrder.discount,
+          pointsUsed: preparedOrder.pointsUsed,
+          promoCode: preparedOrder.promoCode ?? null,
         })
-        feeLedgerRecorded = !feeResult.skipped
-      } catch (error) {
-        logger.warn('shop.order.fee_ledger_record_failed', { orderId, skfId: actor.skfId, error })
+        return respondWithShopOrder(placedOrder, 'atomic', atomicLedger)
       }
+
+      // Migration 061/065 is not applied. Fail closed rather than silently
+      // degrading to separate debit and order operations that cannot be atomic.
+      logger.warn('shop.redemption_atomic.unavailable', { orderId, reason: atomic.reason })
+      throw new ApiError(
+        503,
+        'Atomic checkout is not available. Apply migrations 061 and 065 before accepting reward-point checkouts.'
+      )
     }
 
-    revalidatePath('/portal/fees')
-    revalidatePath('/shop')
-    revalidatePath('/shop/orders')
-    // Inventory changes should invalidate the cached shop listing after every order.
-    revalidateTag(SHOP_PRODUCTS_CACHE_TAG, 'max')
-    for (const productId of new Set(preparedOrder.items.map((item) => item.productId))) {
-      revalidatePath(`/shop/${productId}`)
-    }
-
-    return NextResponse.json({
-      success: true,
-      orderId: order.orderId,
-      order,
-      customerType: order.customerType,
-      sheetSaved: false,
-      feeLedgerRecorded,
+    // Guest checkouts and zero-reward athlete checkouts still place the order
+    // directly; inventory is reserved by the same order RPC path.
+    const order = await placeShopOrder({
+      orderId,
+      actor,
+      customerName: address.fullName,
+      customerPhone: address.phone || null,
+      customerType: actor.authenticated ? 'athlete' : 'guest',
+      items: preparedOrder.items,
+      subtotal: preparedOrder.subtotal,
+      shippingFee: preparedOrder.shippingFee,
+      total: preparedOrder.total,
+      discount: preparedOrder.discount,
+      pointsUsed: preparedOrder.pointsUsed,
+      promoCode: preparedOrder.promoCode,
+      status: preparedOrder.status,
+      fulfillmentMethod: 'dojo-pickup',
+      address,
     })
+
+    const checkoutLedger = await finishShopOrder(order, preparedOrder, address, {
+      orderId,
+      skfId: actor.skfId ?? null,
+      authenticated: actor.authenticated,
+      branch: actor.branch || null,
+      subtotal: preparedOrder.subtotal,
+      shippingFee: preparedOrder.shippingFee,
+      discount: preparedOrder.discount,
+      pointsUsed: preparedOrder.pointsUsed,
+      promoCode: preparedOrder.promoCode ?? null,
+    })
+    return respondWithShopOrder(order, 'atomic', checkoutLedger)
   }
 )
 
+/**
+ * Everything that happens after an order row exists: notification, fee ledger,
+ * revalidation and the response body. Shared by every checkout path so a
+ * notification or ledger failure can never change whether the order exists.
+ */
+async function finishShopOrder(
+  order: ShopOrder,
+  preparedOrder: {
+    total: number
+    status: string
+    items: ShopOrderItem[]
+  },
+  address: { fullName: string },
+  context: {
+    orderId: string
+    skfId: string | null
+    authenticated: boolean
+    branch: string | null
+    subtotal: number
+    shippingFee: number
+    discount: number
+    pointsUsed: number
+    promoCode: string | null
+  }
+): Promise<boolean> {
+  await sendFeeTrackPushNotification({
+    title: 'New Shop Order',
+    body: `${address.fullName} • ₹${preparedOrder.total.toLocaleString('en-IN')} • ${preparedOrder.items.length} item${preparedOrder.items.length === 1 ? '' : 's'}`,
+    url: '/shop',
+    tag: `shop-${context.orderId}`,
+  })
 
+  let feeLedgerRecorded = false
+  if (context.authenticated && context.skfId && preparedOrder.total > 0) {
+    try {
+      const feeResult = await FeeOperationsService.recordPaidSourcePayment({
+        skfId: context.skfId,
+        feeType: 'other',
+        amount: preparedOrder.total,
+        paymentMethod: 'upi_qr',
+        paymentReference: context.orderId,
+        notes: 'Recorded automatically from athlete shop checkout.',
+        sourceKey: `shop:${context.orderId}`,
+        sourceType: 'shop_order',
+        sourceId: context.orderId,
+        sourceLabel: buildShopFeeSourceLabel(context.orderId, preparedOrder.items),
+        branchSnapshot: context.branch,
+        verifiedBy: 'Shop Checkout',
+        metadata: {
+          orderId: context.orderId,
+          orderStatus: preparedOrder.status,
+          fulfillmentMethod: 'dojo-pickup',
+          subtotal: context.subtotal,
+          shippingFee: context.shippingFee,
+          discount: context.discount,
+          pointsUsed: context.pointsUsed,
+          promoCode: context.promoCode,
+          items: preparedOrder.items as ShopOrderItem[],
+        },
+      })
+      feeLedgerRecorded = !feeResult.skipped
+    } catch (error) {
+      logger.warn('shop.order.fee_ledger_record_failed', { orderId: context.orderId, skfId: context.skfId, error })
+    }
+  }
+
+  revalidatePath('/portal/fees')
+  revalidatePath('/shop')
+  revalidatePath('/shop/orders')
+  // Inventory changes should invalidate the cached shop listing after every order.
+  revalidateTag(SHOP_PRODUCTS_CACHE_TAG, 'max')
+  for (const productId of new Set(preparedOrder.items.map((item) => item.productId))) {
+    revalidatePath(`/shop/${productId}`)
+  }
+
+  return feeLedgerRecorded
+}
+
+function respondWithShopOrder(
+  order: ShopOrder,
+  checkoutMode: ShopCheckoutMode,
+  feeLedgerRecorded: boolean
+) {
+  return NextResponse.json({
+    success: true,
+    orderId: order.orderId,
+    order,
+    customerType: order.customerType,
+    sheetSaved: false,
+    feeLedgerRecorded,
+    checkoutMode,
+  })
+}
+
+const RECONCILE_INTERVAL_MS = 5 * 60 * 1000
+let lastReconcileAt = 0
+
+async function maybeReconcileStaleRedemptions() {
+  const now = Date.now()
+  if (now - lastReconcileAt < RECONCILE_INTERVAL_MS) return
+  lastReconcileAt = now
+
+  try {
+    const summary = await reconcileStaleShopRedemptions(now)
+    if (summary.scanned > 0) {
+      logger.info('shop.recovery.reconciled', summary)
+    }
+  } catch (error) {
+    logger.warn('shop.recovery.reconcile_failed', { error })
+  }
+}
 
 async function getShopActor(request: Request): Promise<ShopCheckoutActor> {
   const session = getPortalSession(request)
@@ -287,4 +432,9 @@ function createOrderId() {
   const timePart = Date.now().toString(36).toUpperCase()
   const randomPart = Math.random().toString(36).slice(2, 6).toUpperCase()
   return `SHOP-${timePart}-${randomPart}`
+}
+
+function createIdempotentOrderId(key: string) {
+  const digest = crypto.createHash('sha256').update(key).digest('hex').slice(0, 24).toUpperCase()
+  return `SHOP-IDEMP-${digest}`
 }

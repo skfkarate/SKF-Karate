@@ -4,6 +4,13 @@ import path from 'node:path'
 import { NextResponse } from 'next/server'
 
 import { getLocalProfilePhotoFile } from '@/lib/server/profile-photos'
+import {
+  PUBLIC_FALLBACK_PHOTO_CACHE,
+  isPhotoConsentWithdrawn,
+  isProfilePhotoPubliclyVisible,
+  profilePhotoCacheHeaders,
+} from '@/lib/server/profile-photo-access'
+import { getAthleteBySkfIdLive } from '@/lib/server/repositories/athletes-live'
 import { getAthleteFallbackProfilePhoto } from '@/lib/profile-photos'
 import { checkRateLimit } from '@/lib/server/rate-limit'
 
@@ -44,8 +51,28 @@ export async function GET(
 
       return new NextResponse(new Uint8Array(fallbackFile), {
         headers: {
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': PUBLIC_FALLBACK_PHOTO_CACHE,
           'Content-Type': 'image/png',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
+    }
+
+    // A stored photo identifies a real athlete. Serve it only when the same
+    // athlete would be visible on the public profile page AND has given explicit
+    // photo consent. Hidden, inactive or consent-withdrawn athletes respond 404
+    // (not the generic fallback) so the endpoint does not confirm that the
+    // athlete exists, and the response is revalidated so a withdrawal takes
+    // effect immediately.
+    const athlete = await getAthleteBySkfIdLive(photoFile.skfId)
+    const photoVisible = isProfilePhotoPubliclyVisible(athlete)
+    if (!photoVisible) {
+      return new NextResponse(null, {
+        status: 404,
+        headers: {
+          'Cache-Control': isPhotoConsentWithdrawn(athlete)
+            ? 'private, no-store, must-revalidate'
+            : 'no-store',
         },
       })
     }
@@ -54,8 +81,9 @@ export async function GET(
 
     return new NextResponse(new Uint8Array(file), {
       headers: {
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        ...profilePhotoCacheHeaders(true),
         'Content-Type': photoFile.contentType,
+        'X-Content-Type-Options': 'nosniff',
       },
     })
   } catch {

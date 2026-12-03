@@ -2,6 +2,7 @@ import type { Session } from 'next-auth'
 import { revalidatePath } from 'next/cache'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { ApiError } from '@/lib/server/api'
 import {
   createGalleryPhoto,
@@ -60,7 +61,7 @@ function assertBodySize(request: Request) {
   }
 }
 
-function sessionFromStaff(staff: AuthUser): Session {
+function sessionFromStaff(staff: AuthUser | null): Session {
   if (!staff?.id || !staff.role) throw new AuthenticationError('FeeTrack staff session is required.')
   if (!FEE_TRACK_ROLES.has(staff.role)) {
     throw new AuthorizationError('This staff account cannot access FeeTrack.')
@@ -170,9 +171,8 @@ export async function POST(request: Request) {
     assertBodySize(request)
 
     const formData = await request.formData()
-    const staffRaw = String(formData.get('staff') || '')
-    const staff = staffRaw ? JSON.parse(staffRaw) as AuthUser : null
-    sessionFromStaff(staff!)
+    const staff = await resolveFeeTrackStaffToken(formData.get('staffToken'))
+    sessionFromStaff(staff)
 
     const photoId = String(formData.get('photoId') || formData.get('id') || '').trim()
     const title = String(formData.get('title') || '').trim()

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { cache } from 'react'
 
 import { calculateAllRanks } from '../../utils/rank'
-import { buildCompetitionResultsFromAthletes, getAthleteRankEntry } from '../../utils/rankings'
+import { buildCompetitionResultsFromAthletes, compareRankingEntries, getAthleteRankEntry } from '../../utils/rankings'
 import { generateSkfId, getBranchCode, normaliseSkfId, parseSkfId } from '../../utils/registration'
 import { ensureInitialWhiteBeltAchievement } from '../../utils/athlete-achievements'
 import { ApiError } from '../api'
@@ -348,7 +348,7 @@ export async function getAthletesByPhonesLive(phones: string[]): Promise<Athlete
   return (data || []).map(mapAthleteRowToRecord)
 }
 
-async function readAllAthletesFromDatabase(): Promise<AthleteRecord[]> {
+export async function readAllAthletesFromDatabase(): Promise<AthleteRecord[]> {
   const allData: Record<string, unknown>[] = []
   let offset = 0
   const pageSize = 1000
@@ -358,6 +358,7 @@ async function readAllAthletesFromDatabase(): Promise<AthleteRecord[]> {
       .from('athletes')
       .select('*')
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .range(offset, offset + pageSize - 1)
 
     if (error) throw error
@@ -393,7 +394,7 @@ const RANKING_SEARCH_COLUMNS = [
   'is_featured',
 ]
 
-async function readAthletesByColumnsFromDatabase(columns: string[]): Promise<AthleteRecord[]> {
+export async function readAthletesByColumnsFromDatabase(columns: string[]): Promise<AthleteRecord[]> {
   const allData: Record<string, unknown>[] = []
   let offset = 0
   const pageSize = 1000
@@ -403,14 +404,12 @@ async function readAthletesByColumnsFromDatabase(columns: string[]): Promise<Ath
       .from('athletes')
       .select(columns.join(','))
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .range(offset, offset + pageSize - 1)
 
     if (error) throw error
     if (!data || data.length === 0) break
     allData.push(...(data as unknown as Record<string, unknown>[]))
-    if (data.length < pageSize) break
-    offset += pageSize
-
     if (data.length < pageSize) break
     offset += pageSize
   }
@@ -718,8 +717,12 @@ export async function searchAthletesByNameLive(query: string) {
       const priorityDiff = getPriority(aFields) - getPriority(bFields)
       if (priorityDiff !== 0) return priorityDiff
 
-      const pointDiff = Number(bRank?.totalPoints || 0) - Number(aRank?.totalPoints || 0)
-      if (pointDiff !== 0) return pointDiff
+      // Match the canonical ranking order used by /rankings and the boards.
+      const rankDiff = compareRankingEntries(
+        { ...(aRank || {}), currentBelt: a.currentBelt, athleteName: aFields.fullName },
+        { ...(bRank || {}), currentBelt: b.currentBelt, athleteName: bFields.fullName }
+      )
+      if (rankDiff !== 0) return rankDiff
 
       return aFields.fullName.localeCompare(bFields.fullName)
     })
@@ -736,8 +739,11 @@ export async function getFeaturedAthleteSearchResultsLive(limit = 6) {
     .sort((a, b) => {
       const aRank = rankMap.get(String(a.id))
       const bRank = rankMap.get(String(b.id))
-      const pointDiff = Number(bRank?.totalPoints || 0) - Number(aRank?.totalPoints || 0)
-      if (pointDiff !== 0) return pointDiff
+      const rankDiff = compareRankingEntries(
+        { ...(aRank || {}), currentBelt: a.currentBelt, athleteName: `${a.firstName} ${a.lastName}` },
+        { ...(bRank || {}), currentBelt: b.currentBelt, athleteName: `${b.firstName} ${b.lastName}` }
+      )
+      if (rankDiff !== 0) return rankDiff
 
       const featuredDiff = Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured))
       if (featuredDiff !== 0) return featuredDiff

@@ -1,6 +1,6 @@
 import type { Session } from 'next-auth'
 
-import { kyuBelts } from '@/data/seed/kyuBelts'
+import { BELTS } from '@/data/constants/belts'
 import { getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
 import { getActiveBBProgram, getAllBBCandidates } from '@/lib/server/repositories/blackbelt-live'
 import { getAllEventsAdminLive, getEventByIdAdminLive } from '@/lib/server/repositories/events-live'
@@ -97,26 +97,32 @@ type ExistingFeeRow = {
   source_id?: string | null
 }
 
-const BELT_SEQUENCE = kyuBelts.map((belt) => {
-  const label = belt.belt
-  const compact = label
+const BELT_SEQUENCE = BELTS.map((belt) => {
+  const compact = belt.label
     .toLowerCase()
     .replace(/\bbelt\b/g, '')
     .trim()
-  const key = compact.replace(/\s+/g, '-')
+  const key = belt.colour
   return {
     key,
-    label,
-    kyu: belt.kyu,
+    label: belt.label,
+    kyu: belt.kyuOrDan,
+    order: belt.order,
     aliases: new Set([
       key,
-      label.toLowerCase(),
+      key.replace(/-/g, ' '),
+      key.replace(/-/g, ''),
       compact,
       compact.replace(/\s+/g, ''),
       compact.replace(/\s+/g, '-'),
+      belt.label.toLowerCase(),
     ]),
   }
 })
+
+// Legacy seven-item vocabulary used the bare words "green" and "brown".
+// These cannot be resolved safely to a specific intermediate grade.
+const AMBIGUOUS_BELT_KEYS = new Set(['green', 'brown'])
 
 function requireFeeDatabase() {
   if (!isSupabaseReady()) {
@@ -304,9 +310,20 @@ function normalizeBelt(value?: string | null) {
     }
   }
 
-  if (key === 'green') return BELT_SEQUENCE.find((belt) => belt.key === 'green-ii') || null
-  if (key === 'brown') return BELT_SEQUENCE.find((belt) => belt.key === 'brown-iii') || null
+  // Never guess between Green II/I or Brown III/II/I. Callers must surface an
+  // explicit review state until a human resolves the legacy value.
   return null
+}
+
+function normalizeBeltKey(value?: string | null) {
+  const key = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\bbelt\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return AMBIGUOUS_BELT_KEYS.has(key) ? key : ''
 }
 
 function nextBelt(value?: string | null) {
@@ -510,8 +527,17 @@ function beltExamEligibilityReason(input: {
     return 'Black belt candidates are excluded from this Kyu belt examination fee.'
   }
 
+  const ambiguous = normalizeBeltKey(input.athlete.currentBelt)
+  if (ambiguous) {
+    return `Current belt "${ambiguous}" is ambiguous. Resolve it to a specific grade (for example Green II, Green I, Brown III, Brown II, or Brown I) before charging this examination.`
+  }
+
   if (!input.current || !input.target) {
     return 'Current belt needs review before this student can be charged.'
+  }
+
+  if (input.target.key === 'black') {
+    return 'Brown I promotion is handled only through the authorized Black Belt program; this Kyu examination fee does not apply.'
   }
 
   const billingStatus = normalizeKey(input.billingProfile?.billing_status || 'active')
@@ -523,7 +549,7 @@ function beltExamEligibilityReason(input: {
   }
 
   const joinDate = parseDateOnly(input.billingProfile?.billing_start_date || input.athlete.joinDate)
-  if (!joinDate) return 'Joining date is missing; six-month eligibility cannot be confirmed.'
+  if (!joinDate) return `Joining date is missing; ${BELT_EXAM_MIN_TRAINING_MONTHS}-month eligibility cannot be confirmed.`
 
   if (joinDate.getTime() > input.cutoffDate.getTime()) {
     const eligibleFrom = subtractUtcMonths(joinDate, -BELT_EXAM_MIN_TRAINING_MONTHS)
@@ -595,7 +621,11 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
           target,
         })
       : ''
-    const autoExcluded = !included && config.feeCategory === 'belt_exam' && (blackBeltCandidateSkfIds.has(skfId) || looksLikeBlackBelt(athlete.currentBelt))
+    const autoExcluded = !included && config.feeCategory === 'belt_exam' && (
+      blackBeltCandidateSkfIds.has(skfId) ||
+      looksLikeBlackBelt(athlete.currentBelt) ||
+      target?.key === 'black'
+    )
     const missingAmount = options.requireAmount !== false && config.feeCategory === 'belt_exam' && !waived && amount <= 0
     const needsReview = !included && config.feeCategory === 'belt_exam' && Boolean(eligibilityReason || missingAmount)
 
@@ -672,7 +702,16 @@ function aggregateRows(rows: ExistingFeeRow[]) {
 }
 
 export class EventFeesService {
-  static beltSequence = BELT_SEQUENCE.map((belt) => ({ key: belt.key, label: belt.label, kyu: belt.kyu }))
+  static beltSequence = BELT_SEQUENCE
+    .filter((belt) => belt.key !== 'black')
+    .map((belt) => ({ key: belt.key, label: belt.label, kyu: belt.kyu }))
+  static beltRegistry = BELT_SEQUENCE.map((belt) => ({
+    key: belt.key,
+    label: belt.label,
+    kyuOrDan: belt.kyu,
+    order: belt.order,
+    isKyuExamGrade: belt.key !== 'black',
+  }))
 
   static async list(session: Session, query: { year?: number; branch?: string } = {}) {
     requireFeeDatabase()

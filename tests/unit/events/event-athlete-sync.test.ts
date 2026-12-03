@@ -20,6 +20,7 @@ vi.mock('@/lib/server/revalidation', () => ({
 
 import {
   clearSyncedEventArtifactsFromAthletes,
+  publishSyncedEventArtifacts,
   syncStandaloneEventResultsToAthletes,
   syncTournamentResultsToAthletes,
 } from '@/lib/server/event-athlete-sync'
@@ -31,7 +32,7 @@ describe('event-athlete-sync', () => {
     revalidationMocks.revalidateAthleteSitePaths.mockReset()
   })
 
-  it('publishes grading outcomes into athlete achievements and updates the current belt', async () => {
+  it('stages grading outcomes as pending and does not change the belt until publication', async () => {
     athleteRepositoryMocks.getAllAthletesLive.mockResolvedValue([
       {
         id: 'ath_1',
@@ -75,25 +76,69 @@ describe('event-athlete-sync', () => {
       ],
     } as any)
 
-    expect(summary).toEqual({ updatedAthletes: 1 })
+    expect(summary).toEqual({ updatedAthletes: 1, artifacts: expect.any(Array) })
     expect(athleteRepositoryMocks.updateAthleteLive).toHaveBeenCalledWith(
       'ath_1',
       expect.objectContaining({
-        currentBelt: 'brown',
+        // A pending promotion must not become the athlete's public belt.
+        currentBelt: 'white',
         achievements: expect.arrayContaining([
           expect.objectContaining({
             type: 'belt-grading',
             result: 'pass',
             beltEarned: 'brown',
             sourceEventId: 'evt_grade_1',
+            sourcePublicationState: 'pending',
             examiner: 'Sensei Rao',
+            promotionType: 'double',
           }),
           expect.objectContaining({
             type: 'special-award',
             awardReason: 'Best Performer',
+            recognitionType: 'outstanding-performance',
             sourceEventId: 'evt_grade_1',
+            sourcePublicationState: 'pending',
           }),
         ]),
+      })
+    )
+    expect(revalidationMocks.revalidateAthleteSitePaths).toHaveBeenCalledWith('SKF24RJ001')
+  })
+
+  it('applies the belt promotion when the synced artifacts are published', async () => {
+    athleteRepositoryMocks.getAllAthletesLive.mockResolvedValue([
+      {
+        id: 'ath_1',
+        skfId: 'SKF24RJ001',
+        currentBelt: 'white',
+        achievements: [
+          {
+            id: 'pending_promotion',
+            type: 'belt-grading',
+            title: 'Double Promotion — April Grading',
+            date: '2026-04-15',
+            beltEarned: 'brown',
+            result: 'pass',
+            pointsAwarded: 300,
+            sourceEventId: 'evt_grade_1',
+            sourcePublicationState: 'pending',
+          },
+        ],
+      },
+    ])
+
+    await publishSyncedEventArtifacts('evt_grade_1')
+
+    expect(athleteRepositoryMocks.updateAthleteLive).toHaveBeenCalledWith(
+      'ath_1',
+      expect.objectContaining({
+        currentBelt: 'brown',
+        achievements: [
+          expect.objectContaining({
+            id: 'pending_promotion',
+            sourcePublicationState: 'published',
+          }),
+        ],
       })
     )
     expect(revalidationMocks.revalidateAthleteSitePaths).toHaveBeenCalledWith('SKF24RJ001')
@@ -298,5 +343,111 @@ describe('event-athlete-sync', () => {
         ]),
       })
     )
+  })
+})
+
+describe('recognition approval gating', () => {
+  it('records an unapproved recognition as history with zero merit', async () => {
+    const { syncStandaloneEventResultsToAthletes } = await import('@/lib/server/event-athlete-sync')
+    athleteRepositoryMocks.getAllAthletesLive.mockResolvedValue([
+      {
+        id: 'ath_2',
+        skfId: 'SKF24RJ002',
+        currentBelt: 'white',
+        achievements: [],
+      },
+    ])
+
+    await syncStandaloneEventResultsToAthletes({
+      id: 'evt_gate',
+      name: 'Camp Grading',
+      type: 'grading',
+      date: '2026-04-15',
+      results: [
+        {
+          id: 'res_gate',
+          skfId: 'SKF24RJ002',
+          athleteId: 'ath_2',
+          beltAwarded: 'yellow',
+          result: 'pass',
+          specialAward: 'Outstanding Performance',
+          recognitionType: 'outstanding-performance',
+          recognitionStatus: 'pending',
+        },
+      ],
+    } as never)
+
+    const call = athleteRepositoryMocks.updateAthleteLive.mock.calls.at(-1)
+    expect(call).toBeDefined()
+    const achievements = call![1].achievements as Array<Record<string, unknown>>
+    const award = achievements.find((entry) => entry.type === 'special-award')
+    expect(award).toBeDefined()
+    expect(award!.recognitionStatus).toBe('pending')
+    expect(award!.recognisedAsExceptional).toBe(false)
+    expect(award!.pointsAwarded).toBe(0)
+  })
+
+  it('credits an approved outstanding-performance recognition', async () => {
+    const { syncStandaloneEventResultsToAthletes } = await import('@/lib/server/event-athlete-sync')
+    athleteRepositoryMocks.getAllAthletesLive.mockResolvedValue([
+      { id: 'ath_3', skfId: 'SKF24RJ003', currentBelt: 'white', achievements: [] },
+    ])
+
+    await syncStandaloneEventResultsToAthletes({
+      id: 'evt_gate_ok',
+      name: 'Camp Grading',
+      type: 'grading',
+      date: '2026-04-15',
+      results: [
+        {
+          id: 'res_gate_ok',
+          skfId: 'SKF24RJ003',
+          athleteId: 'ath_3',
+          beltAwarded: 'yellow',
+          result: 'pass',
+          specialAward: 'Outstanding Performance',
+          recognitionType: 'outstanding-performance',
+          recognitionStatus: 'approved',
+        },
+      ],
+    } as never)
+
+    const call = athleteRepositoryMocks.updateAthleteLive.mock.calls.at(-1)
+    const achievements = call![1].achievements as Array<Record<string, unknown>>
+    const award = achievements.find((entry) => entry.type === 'special-award')
+    expect(award!.recognisedAsExceptional).toBe(true)
+    expect(award!.pointsAwarded).toBe(150)
+  })
+
+  it('never treats a technical or sportsmanship award as exceptional merit', async () => {
+    const { syncStandaloneEventResultsToAthletes } = await import('@/lib/server/event-athlete-sync')
+    athleteRepositoryMocks.getAllAthletesLive.mockResolvedValue([
+      { id: 'ath_4', skfId: 'SKF24RJ004', currentBelt: 'white', achievements: [] },
+    ])
+
+    await syncStandaloneEventResultsToAthletes({
+      id: 'evt_gate_tech',
+      name: 'Camp Grading',
+      type: 'grading',
+      date: '2026-04-15',
+      results: [
+        {
+          id: 'res_gate_tech',
+          skfId: 'SKF24RJ004',
+          athleteId: 'ath_4',
+          beltAwarded: 'yellow',
+          result: 'pass',
+          specialAward: 'Best Technique',
+          recognitionType: 'technical',
+          recognitionStatus: 'approved',
+        },
+      ],
+    } as never)
+
+    const call = athleteRepositoryMocks.updateAthleteLive.mock.calls.at(-1)
+    const achievements = call![1].achievements as Array<Record<string, unknown>>
+    const award = achievements.find((entry) => entry.type === 'special-award')
+    expect(award!.recognisedAsExceptional).toBe(false)
+    expect(award!.pointsAwarded).toBe(0)
   })
 })

@@ -11,6 +11,7 @@ import JsonLdScript from '@/components/JsonLdScript'
 import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
 import { AdmissionService } from '@/src/server/services/admission.service'
 import BranchDetailClient from './BranchDetailClient'
+import { filterPublicAchievements } from '@/lib/utils/athlete-achievements'
 // FIX: was importing ../../classes.css but BranchDetailClient uses obs-* classes
 // that are defined in obsidian.css — corrected import below.
 import '../../obsidian.css'
@@ -45,9 +46,12 @@ export default async function BranchPage({ params }: { params: Promise<{ city: s
         getRankSnapshotsLive(),
     ])
     
-    // Sort snapshots belonging to this branch by totalPoints (descending)
-    const branchTopSnapshots = snapshots
-        .filter(s => String(s.branchName || '').toLowerCase() === branch.name.toLowerCase() && s.totalPoints > 0)
+    // Sort snapshots belonging to this branch by totalPoints (descending).
+    // Presentation defect fix: previous code sliced before sorting, producing accidental order.
+    // This uses existing totalPoints values only; it does not activate a new ranking policy.
+    const branchTopSnapshots = [...snapshots]
+        .filter(s => String(s.branchName || '').toLowerCase() === branch.name.toLowerCase() && Number(s.totalPoints || 0) > 0)
+        .sort((a, b) => Number(b.totalPoints || 0) - Number(a.totalPoints || 0))
         .slice(0, 3)
 
     // Match them to athletes to extract categories and medals
@@ -55,7 +59,7 @@ export default async function BranchPage({ params }: { params: Promise<{ city: s
         const athlete = athletes.find(a => a.id === snapshot.athleteId)
         if (!athlete) return null
         
-        const medals = (athlete.achievements || []).filter(a => 
+        const medals = filterPublicAchievements(athlete.achievements).filter(a =>
             a.type != null && ['tournament-gold', 'tournament-silver', 'tournament-bronze'].includes(a.type)
         )
         const goldCount = medals.filter(m => m.type === 'tournament-gold').length

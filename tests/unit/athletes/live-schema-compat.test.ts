@@ -45,18 +45,20 @@ function setupSupabaseMock(existingRows: AthletePayload[] = []) {
     if (table !== 'athletes') throw new Error(`Unexpected table ${table}`)
 
     return {
-      select: () => ({
-        order: async () => ({
-          data: existingRows,
-          error: null,
-        }),
-        eq: () => ({
-          single: async () => ({
-            data: existingRows[0] || null,
-            error: existingRows[0] ? null : { code: 'PGRST116' },
+      select: () => {
+        const result = { data: existingRows, error: null }
+        const chain: Record<string, unknown> = {
+          order: () => chain,
+          eq: () => ({
+            single: async () => ({
+              data: existingRows[0] || null,
+              error: existingRows[0] ? null : { code: 'PGRST116' },
+            }),
           }),
-        }),
-      }),
+          then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
+        }
+        return chain
+      },
       insert: (payload: AthletePayload) => {
         supabaseState.inserts.push(payload)
 

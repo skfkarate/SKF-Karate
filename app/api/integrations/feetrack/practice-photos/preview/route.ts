@@ -1,5 +1,6 @@
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { AppError, AuthenticationError, AuthorizationError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 import { timingSafeStringEqual } from '@/src/server/lib/security'
@@ -45,8 +46,7 @@ function assertIntegrationAccess(request: Request, staff: AuthUser | null) {
 export async function GET(request: Request) {
   try {
     const path = String(new URL(request.url).searchParams.get('path') || '').trim()
-    const rawStaff = String(new URL(request.url).searchParams.get('staff') || '')
-    const staff = rawStaff ? JSON.parse(rawStaff) as AuthUser : null
+    const staff = await resolveFeeTrackStaffToken(new URL(request.url).searchParams.get('staffToken'))
     assertIntegrationAccess(request, staff)
 
     if (!isValidStoragePath(path)) {

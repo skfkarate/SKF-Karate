@@ -400,6 +400,12 @@ export class FeeLedgerService {
     let student: Awaited<ReturnType<typeof getStudentBySkfId>> | null = null
     let feeRows = initialFeeRowsByYear.flat()
 
+    // Read-time materialization is intentional and limited to visible months.
+    // `fee_records` is the ledger, so a monthly row must exist before a balance
+    // can be shown. `ensureFeeRowsForStudent` is idempotent, creates only
+    // missing rows, never overwrites manual/paid rows, and never writes ranking
+    // points or reward balances.
+    //
     // Sync only the portal-visible monthly rows so early previews do not create unnecessary future rows.
     const yearsToRefresh = new Set<number>()
     for (const yearToLoad of yearsToLoad) {

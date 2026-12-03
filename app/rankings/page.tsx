@@ -9,6 +9,7 @@ import { buildRankingBoards } from '@/app/_components/athlete/rankingBoardUtils'
 import RankingDashboard from '@/app/_components/athlete/RankingDashboard'
 import JsonLdScript from '@/components/JsonLdScript'
 import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
+import { compareRankingEntries } from '@/lib/utils/rankings'
 import './rankings.css'
 
 export const metadata = buildSeoMetadata(
@@ -44,20 +45,19 @@ export default async function RankingsPage() {
   // Check if any athletes have tournament points
   const hasAnyTournamentPoints = snapshots.some((s) => Number(s.totalPoints || 0) > 0)
   const competitiveSnapshots = hasAnyTournamentPoints
-    ? snapshots.filter((entry) => Number(entry.totalPoints || 0) > 0)
+    ? snapshots
+        .filter((entry) => Number(entry.totalPoints || 0) > 0)
+        .sort((a, b) => Number(b.totalPoints || 0) - Number(a.totalPoints || 0))
     : []
 
-  // Podium: top 3 by current ranking (belt-based)
-  const allSorted = [...snapshots].sort((a, b) => {
-    const aBelt = a.beltOrder ?? 0
-    const bBelt = b.beltOrder ?? 0
-    if (bBelt !== aBelt) return bBelt - aBelt
-    return (b.totalPoints || 0) - (a.totalPoints || 0)
-  })
+  // Podium: top 3 by current ranking (belt-based), using the same comparator
+  // as the ranking boards so every surface agrees.
+  const allSorted = [...snapshots].sort(compareRankingEntries)
   const podium = allSorted.slice(0, 3)
 
-  /* Top points for proportional bar widths in the graph */
-  const topPts = competitiveSnapshots[0]?.totalPoints || 1
+  /* Top points for proportional bar widths in the graph.
+     Presentation defect fix: use actual max, not first element (array order is belt-first). */
+  const topPts = Math.max(1, ...competitiveSnapshots.map((s) => Number(s.totalPoints || 0)))
 
   return (
     <div className="rk-page">

@@ -196,7 +196,8 @@ describe('validateAthletePayload', () => {
       dateOfBirth: '2012-05-09',
       gender: 'female',
       branchName: 'M P Sports Club',
-      currentBelt: 'brown',
+      // Ambiguous legacy belt values are rejected; use a canonical grade.
+      currentBelt: 'brown-ii',
       joinDate: '2026-01-10',
       status: 'active',
       monthlyFee: 0,

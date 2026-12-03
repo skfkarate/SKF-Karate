@@ -1,6 +1,7 @@
 import { revalidatePath } from 'next/cache'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { createPracticePhoto } from '@/lib/server/repositories/portal-content-live'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import { AppError, AuthenticationError, AuthorizationError, ValidationError } from '@/src/server/lib/errors'
@@ -34,8 +35,7 @@ export async function POST(request: Request) {
     const size = Number(request.headers.get('content-length') || 0)
     if (size > MAX_PHOTO_BYTES) throw new AppError('REQUEST_TOO_LARGE', 'Practice photo exceeds 8 MB.', 413)
     const form = await request.formData()
-    const rawStaff = String(form.get('staff') || '')
-    const staff = rawStaff ? JSON.parse(rawStaff) as AuthUser : null
+    const staff = await resolveFeeTrackStaffToken(form.get('staffToken'))
     assertIntegrationAccess(request, staff)
     if (!isSupabaseReady()) throw new AppError('EXTERNAL_SERVICE_ERROR', 'Supabase storage is not configured for practice photos.', 503)
 
