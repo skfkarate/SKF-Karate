@@ -35,9 +35,13 @@ function approved(input: Partial<ApprovedRecognition> = {}): ApprovedRecognition
     category: 'kumite',
     context: 'tournament',
     approvedByStaffId: 'staff_instructor_b',
+    occurredOn: '2026-05-01',
     ...input,
   }
 }
+
+/** A nomination with no approval date must not be silently dated. */
+const undated = (input: Partial<ApprovedRecognition> = {}) => approved({ occurredOn: null, ...input })
 
 describe('shadow projection authority', () => {
   it('credits outstanding merit only from approved nominations', () => {
@@ -59,11 +63,13 @@ describe('shadow projection authority', () => {
     })
     const recognition = withNomination.filter((row) => row.categoryKey === 'outstanding')
     expect(recognition).toHaveLength(1)
-    expect(recognition[0].points).toBe(100)
+    // Per-nomination scoring via the v3 policy calculator (not proportional share).
+    // Default: state level, moderate difficulty → 75 points for an outstanding tournament gold.
+    expect(recognition[0].points).toBe(75)
     expect(recognition[0].stableSourceId).toContain('nom_1')
   })
 
-  it('shares merit across multiple legitimate recipients without duplicating', () => {
+  it('assigns independent per-nomination merit points without proportional share', () => {
     const projection = projectShadowAwards({
       athleteId: 'ath_1',
       skfId: 'SKF24001',
@@ -73,7 +79,9 @@ describe('shadow projection authority', () => {
     })
     const rows = projection.filter((row) => row.categoryKey === 'outstanding')
     expect(rows).toHaveLength(2)
-    expect(rows.reduce((sum, row) => sum + row.points, 0)).toBe(100)
+    // Each nomination earns its own points independently (not divided from the total).
+    // With default state/moderate tournament parameters each gets 75 points.
+    expect(rows.reduce((sum, row) => sum + row.points, 0)).toBe(150)
     expect(rows[0].stableSourceId).not.toBe(rows[1].stableSourceId)
   })
 
@@ -97,6 +105,17 @@ describe('shadow projection authority', () => {
         { id: 'a3', type: 'special-award', date: '2026-02-01', pointsAwarded: 150, recognitionStatus: 'approved', sourceEventId: 'evt_1' },
       ],
       approvedRecognitions: [],
+      summary: SUMMARY,
+    })
+    expect(projection.some((row) => row.categoryKey === 'outstanding')).toBe(false)
+  })
+
+  it('never fabricates a date for an undated nomination', () => {
+    const projection = projectShadowAwards({
+      athleteId: 'ath_1',
+      skfId: 'SKF24001',
+      achievements: ACHIEVEMENTS,
+      approvedRecognitions: [undated()],
       summary: SUMMARY,
     })
     expect(projection.some((row) => row.categoryKey === 'outstanding')).toBe(false)

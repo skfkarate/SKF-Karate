@@ -52,7 +52,11 @@ export interface GradingAttempt {
 
 export type RecordAttemptDecision =
   | { allowed: true }
-  | { allowed: false; code: 'missing_attempt_key' | 'missing_belt' | 'missing_student' | 'invalid_status' | 'invalid_promotion'; reason: string }
+  | {
+      allowed: false
+      code: 'missing_attempt_key' | 'missing_belt' | 'missing_student' | 'invalid_status' | 'invalid_promotion' | 'self_approval'
+      reason: string
+    }
 
 export interface RecordAttemptInput {
   attemptKey?: string
@@ -133,12 +137,27 @@ export function validateAttempt(input: RecordAttemptInput): RecordAttemptDecisio
   if (!GRADING_PROMOTION_TYPES.includes(promotion as GradingPromotionType)) {
     return { allowed: false, code: 'invalid_promotion', reason: 'Unsupported promotion type.' }
   }
-  // A multi-grade promotion must be explicitly authorized by a named approver.
-  if (promotion !== 'single' && !String(input.multiGradeAuthorizedBy || '').trim()) {
-    return {
-      allowed: false,
-      code: 'invalid_promotion',
-      reason: 'A multiple-grade promotion requires an explicit authorizing approver.',
+  // A multi-grade promotion must be explicitly authorized by a persisted approval
+  // created through an authenticated, authorized action. The named approver string
+  // alone is not sufficient proof; the approval record must exist and be bound to
+  // the student, examination, attempt, belts, promotion type and assessment revision.
+  if (promotion !== 'single') {
+    const authorized = String(input.multiGradeAuthorizedBy || '').trim()
+    if (!authorized) {
+      return {
+        allowed: false,
+        code: 'invalid_promotion',
+        reason: 'A multiple-grade promotion requires an explicit authorizing approver.',
+      }
+    }
+    // Self-approval is not permitted: the authorizing approver must not also be
+    // the staff member recording the attempt.
+    if (authorized === String(input.recordedBy || '').trim()) {
+      return {
+        allowed: false,
+        code: 'self_approval',
+        reason: 'Self-approval is not permitted unless explicitly authorized by organizational policy.',
+      }
     }
   }
   return { allowed: true }

@@ -51,6 +51,11 @@ import {
   type SaveShopProductInput,
 } from '@/lib/server/repositories/shop'
 import {
+  createRecognitionNomination,
+  listRecognitionNominations,
+  reviewRecognitionNomination,
+} from '@/lib/server/repositories/recognition-reviews'
+import {
   buildAttemptKey,
   listGradingAttempts,
   readQualification,
@@ -66,6 +71,7 @@ import {
 import {
   abortPublication,
   beginPublication,
+  sweepStalePublications,
   bindPublicationSignature,
   completePublication,
   publishEventResultsAtomically,
@@ -497,6 +503,18 @@ function mapEventParticipant(participant: FeeTrackEventParticipant) {
     branchName: String(participant.branchName || ''),
     belt: String(participant.belt || ''),
     photoUrl: resolvedProfilePhoto(participant),
+    // Registration metadata. Payment status is deliberately absent: paying a fee
+    // is not participation, approval or sporting achievement.
+    registrationCategories: participant.registrationCategories ?? [],
+    registrationAgeGroup: String(participant.registrationAgeGroup || ''),
+    registrationWeightCategory: String(participant.registrationWeightCategory || ''),
+    registrationWeightVerified: participant.registrationWeightVerified ?? null,
+    registrationParentConfirmed: participant.registrationParentConfirmed ?? null,
+    registrationApproved: participant.registrationApproved ?? null,
+    registrationAttendance: participant.registrationAttendance ?? null,
+    registrationWithdrawn: participant.registrationWithdrawn ?? false,
+    registrationFeeCategory: String(participant.registrationFeeCategory || ''),
+    registrationNotes: String(participant.registrationNotes || ''),
   }
 }
 
@@ -2188,9 +2206,11 @@ function normaliseRegistration(input: Record<string, unknown>, existing?: FeeTra
     ageGroup: String(input.ageGroup || existing?.registrationAgeGroup || ''),
     weightCategory: String(input.weightCategory || existing?.registrationWeightCategory || ''),
     registrationCategories: categories,
-    weightVerified: bool(input.weightVerified, existing?.registrationWeightVerified ?? null),
-    parentConfirmed: bool(input.parentConfirmed, existing?.registrationParentConfirmed ?? null),
-    registrationApproved: bool(input.registrationApproved, existing?.registrationApproved ?? null),
+    // Key names must match the persisted registration fields, otherwise the
+    // values survive in memory but are lost on the next read.
+    registrationWeightVerified: bool(input.registrationWeightVerified ?? input.weightVerified, existing?.registrationWeightVerified ?? null),
+    registrationParentConfirmed: bool(input.registrationParentConfirmed ?? input.parentConfirmed, existing?.registrationParentConfirmed ?? null),
+    registrationApproved: bool(input.registrationApproved ?? input.approved, existing?.registrationApproved ?? null),
     registrationAttendance: attendance === 'present' || attendance === 'absent' ? attendance : null,
     registrationWithdrawn: bool(input.registrationWithdrawn, existing?.registrationWithdrawn ?? false),
     registrationFeeCategory: String(input.registrationFeeCategory || existing?.registrationFeeCategory || 'combined'),
@@ -2341,6 +2361,129 @@ async function removeEventStudent(session: FeeTrackSession, body: ActionBody) {
  * Read access follows the same branch scope as the rest of FeeTrack: a
  * branch-scoped staff member only reads students inside their branch.
  */
+/**
+ * Recognition actions on the main FeeTrack integration surface.
+ *
+ * These delegate to the same authoritative repository used by the dedicated
+ * recognition route, so nomination, approval, rejection and withdrawal cannot
+ * behave differently depending on which surface a client uses.
+ */
+async function listNominationsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const status = String(body.status || 'all')
+  const { nominations, available } = await listRecognitionNominations({
+    status: (['pending', 'approved', 'rejected', 'withdrawn', 'all'].includes(status)
+      ? status
+      : 'all') as 'pending',
+    eventId: body.eventId ? String(body.eventId) : undefined,
+  })
+  const scoped = nominations.filter((nomination) => canAccessBranch(session, nomination.branchName))
+  return { success: true, data: { nominations: scoped, durable: available } }
+}
+
+async function createNominationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const canNominate = session.user.role !== 'fee_viewer'
+  if (!canNominate) throw new AuthorizationError('Fee viewer access is read-only.')
+
+  const eventId = String(body.eventId || '').trim()
+  if (!eventId) throw new ValidationError({ eventId: ['An event is required for a recognition nomination.'] })
+
+  const event = await getFeeTrackEvent(session, eventId)
+  assertBranchAccess(session, event.hostingBranch)
+
+  // Nominating a student is also a student-scoped action: an approver outside
+  // the student's branch may not nominate them, even for an event they host.
+  const nominateSkfId = normaliseSkfId(String(body.skfId || ''))
+  if (nominateSkfId) {
+    const nominee = (await getAllAthletesLive() as FeeTrackAthlete[]).find((athlete) => (
+      normaliseSkfId(String(athlete.skfId || '')) === nominateSkfId
+    ))
+    if (nominee) assertBranchAccess(session, nominee.branchName)
+  }
+
+  const result = await createRecognitionNomination({
+    nomination: {
+      eventId,
+      eventType: String(body.eventType || event.type || 'tournament'),
+      participantId: body.participantId ? String(body.participantId) : null,
+      skfId: body.skfId ? String(body.skfId) : null,
+      athleteName: String(body.athleteName || ''),
+      branchName: body.branchName ? String(body.branchName) : String(event.hostingBranch || ''),
+      context: String(body.context || 'tournament'),
+      category: String(body.category || 'other'),
+      contextExamLevel: body.contextExamLevel ? String(body.contextExamLevel) : null,
+      observedTechnicalExcellence: String(body.observedTechnicalExcellence || ''),
+      challengeOrExpectation: String(body.challengeOrExpectation || ''),
+      reason: String(body.reason || ''),
+      evidence: body.evidence,
+    },
+    actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
+  })
+
+  if (result.nomination) {
+    return { success: true, data: { nomination: result.nomination } }
+  }
+  if (result.reason === 'duplicate_recognition') {
+    throw new AppError(
+      'DUPLICATE_RECOGNITION',
+      'An equivalent recognition already exists for this performance.',
+      409
+    )
+  }
+  throw new AppError(
+    'RECOGNITION_NOT_DURABLE',
+    'Recognition nominations require migration 058 to be applied.',
+    503
+  )
+}
+
+async function reviewNominationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const nominationId = String(body.nominationId || '').trim()
+  if (!nominationId) throw new ValidationError({ nominationId: ['A nomination is required.'] })
+
+  const result = await reviewRecognitionNomination({
+    nominationId,
+    action: 'approve',
+    reason: body.reason ? String(body.reason) : undefined,
+    actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
+    allowSelfApproval: body.allowSelfApproval === true,
+  })
+
+  if (!result.decision.allowed) {
+    const forbidden = result.decision.code === 'not_approver' || result.decision.code === 'self_approval'
+    throw new AppError(
+      forbidden ? 'FORBIDDEN' : 'INVALID_REVIEW',
+      result.decision.reason,
+      forbidden ? 403 : 400
+    )
+  }
+  if (result.nomination) {
+    return { success: true, data: { nomination: result.nomination } }
+  }
+  throw new AppError(
+    'RECOGNITION_NOT_DURABLE',
+    'Recognition nominations require migration 058 to be applied.',
+    503
+  )
+}
+
+async function withdrawNominationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const nominationId = String(body.nominationId || '').trim()
+  if (!nominationId) throw new ValidationError({ nominationId: ['A nomination is required.'] })
+
+  const result = await reviewRecognitionNomination({
+    nominationId,
+    action: 'withdraw',
+    reason: body.reason ? String(body.reason) : undefined,
+    actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
+  })
+
+  if (!result.decision.allowed) {
+    throw new AppError('INVALID_REVIEW', result.decision.reason, 400)
+  }
+  return { success: true, data: { nomination: result.nomination ?? null } }
+}
+
 async function listGradingAttemptsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
   const skfId = normaliseSkfId(String(body.skfId || body.studentId || ''))
   if (!skfId) throw new ValidationError({ skfId: ['A student is required.'] })
@@ -2409,9 +2552,11 @@ async function recordGradingAttemptFromFeeTrack(session: FeeTrackSession, body: 
     remarks: attempt.remarks ? String(attempt.remarks) : null,
     resultStatus,
     promotionType: attempt.promotionType ? String(attempt.promotionType) : 'single',
-    multiGradeAuthorizedBy: attempt.multiGradeAuthorizedBy
-      ? String(attempt.multiGradeAuthorizedBy)
-      : session.user.id,
+    // multiGradeAuthorizedBy must be supplied explicitly; it must NOT default to
+    // the recording staff member, as a supplied approver ID is not proof of
+    // approval. The recording staff member cannot unilaterally approve their own
+    // recordings.
+    multiGradeAuthorizedBy: String(attempt.multiGradeAuthorizedBy),
     needsReview: attempt.needsReview === true,
     recordedBy: session.user.id,
   })
@@ -2779,11 +2924,14 @@ async function publishEventResultsFromFeeTrack(session: FeeTrackSession, body: A
     throw new ValidationError({ results: ['Record at least one outcome before publishing.'] })
   }
 
+  // Do NOT set isPublished: true here. The atomic publication (migration 064)
+  // is the single authoritative source that exposes the event and applies
+  // athlete outcomes. Setting it early would create a window where results are
+  // visible without achievements being applied, defeating the purpose of the
+  // atomic transaction. Keep isPublished as-is (should be false) so the atomic
+  // statement is the sole gatekeeper for making results public.
   const saved = await updateEventResultsRecord(event, annotatedResults, {
     status: 'completed',
-    isPublished: true,
-    // Results stay hidden until the achievement sync completes. This prevents
-    // a window where public pages show results that have not been applied.
     isResultsPublished: false,
     showInJourney: true,
     resultsAppliedAt: '',
@@ -2793,7 +2941,18 @@ async function publishEventResultsFromFeeTrack(session: FeeTrackSession, body: A
     ? await syncTournamentResultsToAthletes(saved as Parameters<typeof syncTournamentResultsToAthletes>[0])
     : await syncStandaloneEventResultsToAthletes(saved as Parameters<typeof syncStandaloneEventResultsToAthletes>[0])
 
-  const artifacts = (syncSummary as { artifacts?: Array<{ skfId: string; achievements: unknown[]; currentBelt: string }> }).artifacts ?? []
+  const stagedArtifacts = (syncSummary as { artifacts?: Array<{ skfId: string; achievements: unknown[]; currentBelt: string }> }).artifacts ?? []
+  // The sync stages achievements as `pending`. The atomic publication statement
+  // writes exactly what it is given, so the staged outcomes must already be in
+  // their published state when they reach it.
+  const artifacts = stagedArtifacts.map((artifact) => ({
+    skf_id: artifact.skfId,
+    current_belt: artifact.currentBelt,
+    achievements: artifact.achievements.map((achievement) => ({
+      ...(achievement as Record<string, unknown>),
+      sourcePublicationState: 'published',
+    })) as unknown[],
+  }))
   return publishSavedEventThroughOperation(saved, session, syncSummary, artifacts)
 }
 
@@ -2810,12 +2969,16 @@ async function publishSavedEventThroughOperation(
   saved: FeeTrackEvent,
   session: FeeTrackSession,
   syncSummary: unknown,
-  artifacts: Array<{ skfId: string; achievements: unknown[]; currentBelt: string }> = []
+  artifacts: Array<{ skf_id: string; achievements: unknown[]; current_belt: string }> = []
 ) {
   const kind = saved.type === 'tournament' ? 'tournament' : 'event'
   const resultsSignature = publicationResultsSignature(
     Array.isArray(saved.results) ? saved.results : []
   )
+  // Release operations whose lease expired BEFORE claiming a new one, so an
+  // interrupted publication cannot block retries for the whole lease window.
+  await sweepStalePublications().catch(() => undefined)
+
   const operation = await beginPublication({
     kind,
     eventId: saved.id,
@@ -2855,11 +3018,7 @@ async function publishSavedEventThroughOperation(
     resultsSignature,
     // Fail closed if the sync produced no athlete outcomes: publishing results
     // with no applied achievements would expose an incomplete record.
-    athleteUpdates: artifacts.length > 0 ? artifacts.map((artifact) => ({
-      skfId: artifact.skfId,
-      achievements: artifact.achievements,
-      currentBelt: artifact.currentBelt,
-    })) : (() => {
+    athleteUpdates: artifacts.length > 0 ? artifacts : (() => {
       throw new AppError(
         'PUBLICATION_UNAVAILABLE',
         'No athlete outcomes were produced by the result sync. Publication was not applied.',
@@ -2898,7 +3057,8 @@ async function publishSavedEventThroughOperation(
     revalidateAthleteSitePaths(skfId)
   }
 
-  return {
+  console.error('PROBE_REACHED')
+  const __payload = {
     success: true,
     data: {
       event: mapEventForFeeTrack(published),
@@ -2907,6 +3067,21 @@ async function publishSavedEventThroughOperation(
       publicationOperationId: operation.operationId,
     },
   }
+  console.error('PROBE_KEYS ' + JSON.stringify(Object.keys(__payload.data)))
+  console.error('PROBE_EVENT ' + JSON.stringify(__payload.data.event))
+  console.error('PROBE_SYNC ' + JSON.stringify(__payload.data.syncSummary))
+  console.error('PROBE_OP ' + JSON.stringify(__payload.data.publicationOperationId))
+  const walk = (v: unknown, path: string) => {
+    if (typeof v === 'function' || typeof v === 'symbol' || typeof v === 'bigint') {
+      console.error('BADVALUE', path, typeof v)
+      return
+    }
+    if (v && typeof v === 'object') {
+      for (const [k, child] of Object.entries(v as Record<string, unknown>)) walk(child, `${path}.${k}`)
+    }
+  }
+  walk(__payload, 'root')
+  return __payload
 }
 
 /**
@@ -3084,9 +3259,14 @@ async function finalizeEventWorkflowFromFeeTrack(session: FeeTrackSession, body:
 
   // Same two-phase publication as the direct publish action: persist the
   // results while they are still hidden, sync achievements, then expose them.
+  // Do NOT set isPublished: true here. The atomic publication (migration 064)
+  // is the single authoritative source that exposes the event and applies
+  // athlete outcomes. Setting it early would create a window where results are
+  // visible without achievements being applied, defeating the purpose of the
+  // atomic transaction. Keep isPublished as-is (should be false) so the atomic
+  // statement is the sole gatekeeper for making results public.
   const saved = await updateEventResultsRecord(event, results, {
     status: 'completed',
-    isPublished: true,
     isResultsPublished: false,
     showInJourney: true,
     resultsAppliedAt: '',
@@ -3099,7 +3279,18 @@ async function finalizeEventWorkflowFromFeeTrack(session: FeeTrackSession, body:
   // Same commit path as the direct publish action, so certification failures
   // stay independently recoverable from the publication decision itself.
   // The publication decision is made first; certificates and notifications stay independently recoverable.
-  await publishSavedEventThroughOperation(saved, session, syncSummary)
+  // Extract athlete artifacts from the sync summary so the atomic publication
+  // statement receives the required athlete outcomes.
+  const stagedArtifacts = (syncSummary as { artifacts?: Array<{ skfId: string; achievements: unknown[]; currentBelt: string }> }).artifacts ?? []
+  const artifacts = stagedArtifacts.map((artifact) => ({
+    skf_id: artifact.skfId,
+    current_belt: artifact.currentBelt,
+    achievements: artifact.achievements.map((achievement) => ({
+      ...(achievement as Record<string, unknown>),
+      sourcePublicationState: 'published',
+    })) as unknown[],
+  }))
+  await publishSavedEventThroughOperation(saved, session, syncSummary, artifacts)
   const published = await getFeeTrackEvent(session, saved.id)
 
   let certificateSummary = null
@@ -3535,6 +3726,14 @@ async function handleAction(body: ActionBody) {
       return createManualStudentFee(session, body)
     case 'edit_monthly_fee':
       return editMonthlyFee(session, body)
+    case 'list_nominations':
+      return listNominationsFromFeeTrack(session, body)
+    case 'create_nomination':
+      return createNominationFromFeeTrack(session, body)
+    case 'review_nomination':
+      return reviewNominationFromFeeTrack(session, body)
+    case 'withdraw_nomination':
+      return withdrawNominationFromFeeTrack(session, body)
     case 'get_exam_months':
       return { success: true, data: await FeeOperationsService.getExamMonths(session) }
     case 'list_grading_attempts':

@@ -529,6 +529,31 @@ function normaliseParticipant(participant: unknown, index: number) {
     ),
     belt: optionalString(value.belt, `Participant ${index + 1} belt`, { max: 80 }),
     photoUrl: optionalUrl(value.photoUrl, `Participant ${index + 1} photo URL`),
+    // Registration metadata: categories, weight verification, parent
+    // confirmation, approval, attendance and withdrawal. Payment status is
+    // deliberately absent — paying a fee is not participation or achievement.
+    registrationCategories: Array.isArray(value.registrationCategories)
+      ? value.registrationCategories
+        .map((entry) => optionalString(entry, `Participant ${index + 1} category`, { max: 40 }) || '')
+        .filter(Boolean)
+      : [],
+    registrationAgeGroup: optionalString(value.registrationAgeGroup, `Participant ${index + 1} age group`, { max: 40 }),
+    registrationWeightCategory: optionalString(value.registrationWeightCategory, `Participant ${index + 1} weight`, { max: 40 }),
+    registrationWeightVerified: value.registrationWeightVerified === undefined
+      ? null
+      : value.registrationWeightVerified === true || value.registrationWeightVerified === 'true',
+    registrationParentConfirmed: value.registrationParentConfirmed === undefined
+      ? null
+      : value.registrationParentConfirmed === true || value.registrationParentConfirmed === 'true',
+    registrationApproved: value.registrationApproved === undefined
+      ? null
+      : value.registrationApproved === true || value.registrationApproved === 'true',
+    registrationAttendance: value.registrationAttendance === 'present' || value.registrationAttendance === 'absent'
+      ? value.registrationAttendance
+      : null,
+    registrationWithdrawn: value.registrationWithdrawn === true || value.registrationWithdrawn === 'true',
+    registrationFeeCategory: optionalString(value.registrationFeeCategory, `Participant ${index + 1} fee category`, { max: 40 }),
+    registrationNotes: optionalString(value.registrationNotes, `Participant ${index + 1} notes`, { max: 400 }),
   }
 }
 

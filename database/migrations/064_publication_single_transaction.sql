@@ -30,7 +30,10 @@ CREATE OR REPLACE FUNCTION publish_event_results_tx(
 DECLARE
   v_op RECORD;
   v_count INTEGER := 0;
-  v_update JSONB;
+  -- `jsonb_array_elements` in a set-returning FROM clause emits a column named
+  -- `value`, so the loop variable must be a record and the element read as
+  -- `v_update.value`.
+  v_update RECORD;
 BEGIN
   SELECT * INTO v_op FROM publication_operations po WHERE po.id = p_operation_id FOR UPDATE;
   IF NOT FOUND THEN
@@ -103,7 +106,7 @@ BEGIN
 
   -- 2. Flip the staged achievements for THIS event to published and apply the
   --    derived qualification, in the same statement.
-  FOR v_update IN SELECT * FROM jsonb_array_elements(p_athlete_updates) LOOP
+  FOR v_update IN SELECT value FROM jsonb_array_elements(p_athlete_updates) LOOP
     UPDATE athletes a
     -- Rebuild the achievement array: entries belonging to other events (and
     -- any legacy entries with no source event) are preserved, entries belonging
@@ -112,10 +115,10 @@ BEGIN
           SELECT COALESCE(jsonb_agg(entry), '[]'::jsonb)
           FROM jsonb_array_elements(COALESCE(a.achievements, '[]'::jsonb)) AS entry
           WHERE COALESCE(entry->>'sourceEventId', '') <> v_op.event_id
-        ) || COALESCE(v_update->'achievements', '[]'::jsonb),
-        current_belt = COALESCE(v_update->>'current_belt', a.current_belt),
+        ) || COALESCE((v_update.value)->'achievements', '[]'::jsonb),
+        current_belt = COALESCE((v_update.value)->>'current_belt', a.current_belt),
         updated_at = NOW()
-    WHERE a.skf_id = v_update->>'skf_id';
+    WHERE a.skf_id = (v_update.value)->>'skf_id';
 
     IF FOUND THEN
       v_count := v_count + 1;

@@ -66,6 +66,16 @@ type EventParticipant = {
   branchName?: string | null
   belt?: string | null
   photoUrl?: string | null
+  registrationCategories?: string[] | null
+  registrationAgeGroup?: string | null
+  registrationWeightCategory?: string | null
+  registrationWeightVerified?: boolean | null
+  registrationParentConfirmed?: boolean | null
+  registrationApproved?: boolean | null
+  registrationAttendance?: 'present' | 'absent' | null
+  registrationWithdrawn?: boolean | null
+  registrationFeeCategory?: string | null
+  registrationNotes?: string | null
 }
 
 type EventLike = {
@@ -207,6 +217,18 @@ function mapEventParticipant(participant: EventParticipant) {
       skfId: String(participant.skfId || ''),
       photoUrl: String(participant.photoUrl || ''),
     }),
+    // Registration metadata. Payment status is deliberately absent: paying a fee
+    // is not participation, approval or sporting achievement.
+    registrationCategories: participant.registrationCategories ?? [],
+    registrationAgeGroup: String(participant.registrationAgeGroup || ''),
+    registrationWeightCategory: String(participant.registrationWeightCategory || ''),
+    registrationWeightVerified: participant.registrationWeightVerified ?? null,
+    registrationParentConfirmed: participant.registrationParentConfirmed ?? null,
+    registrationApproved: participant.registrationApproved ?? null,
+    registrationAttendance: participant.registrationAttendance ?? null,
+    registrationWithdrawn: participant.registrationWithdrawn ?? false,
+    registrationFeeCategory: String(participant.registrationFeeCategory || ''),
+    registrationNotes: String(participant.registrationNotes || ''),
   }
 }
 

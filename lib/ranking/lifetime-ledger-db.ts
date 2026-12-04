@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import { logger } from '@/src/server/lib/logger'
-import { RANKING_POLICY_VERSION_V3 } from './v3-policy'
+import { RANKING_POLICY_VERSION_V3, normaliseRecognitionKind, resolveDifficultyBand, normaliseOfficialLevel, normaliseExamLevel, RANKING_V3_PARAMETERS } from './v3-policy'
 
 export const LEDGER_RPC_MISSING = 'ledger_rpc_missing'
 
@@ -237,17 +237,31 @@ export interface ApprovedRecognition {
   category: string
   context: string
   approvedByStaffId: string | null
+  /** Date the recognition was approved. Never fabricated, never inferred. */
+  occurredOn?: string | null
+  /** Official level of the associated event, when known. */
+  eventLevel?: string | null
+  /** Approved difficulty band of the associated event, when known. */
+  eventDifficultyBand?: string | null
+  /** Examination level for an examination-context recognition. */
+  contextExamLevel?: string | null
 }
 
 /**
- * Multiple legitimate recipients each earn their own award, so the family's
- * merit is shared across the approved nominations rather than duplicated.
+ * Project per-source contribution entries into the durable ledger.
+ *
+ * Each approved recognition nomination becomes its own durable ledger entry
+ * with a stable source identity (athlete + nomination ID). Recognition points
+ * are computed independently for each nomination using the v3 policy calculator,
+ * rather than dividing the aggregate outstanding merit by the number of nominations.
+ *
+ * Recognition entries that cannot be resolved to authoritative event data
+ * enter a reconciliation queue rather than being silently converted to zero.
+ *
+ * Other contribution families (qualification, competition, examination,
+ * development) continue to use the per-athlete-per-family model since those
+ * are based on achievement records with reliable identities.
  */
-function recognitionShare(totalOutstandingMerit: number, approvedCount: number): number {
-  if (approvedCount <= 0) return 0
-  return Math.round((totalOutstandingMerit / approvedCount) * 100) / 100
-}
-
 export function projectShadowAwards(input: {
   athleteId: string
   skfId?: string
@@ -262,11 +276,106 @@ export function projectShadowAwards(input: {
     developmentPoints: number
   }
 }): ShadowLedgerProjection[] {
-  const dateFor = (achievement: Record<string, unknown>) => String(achievement.date ?? '1970-01-01')
+  const projections: ShadowLedgerProjection[] = []
+
+  // ── Recognition nominations: one projection per approved nomination ──
+  // Each nomination earns its own stable source identity. Points are computed
+  // independently using the v3 recognition policy calculator, never by dividing
+  // the aggregate outstanding merit by the number of nominations.
+  const approvedBySkfId = input.approvedRecognitions.filter((nomination) =>
+    String(nomination.skfId || '').trim().toUpperCase()
+      === String(input.skfId || '').trim().toUpperCase()
+  )
+
+  // Deduplicate by nomination ID (stable identity). Later entries for the
+  // same nomination are ignored – a later tournament adds a new contribution,
+  // it does not overwrite the existing one.
+  const seenNominationIds = new Set<string>()
+  const uniqueNominations: ApprovedRecognition[] = []
+
+  for (const nomination of approvedBySkfId) {
+    if (!nomination.nominationId || seenNominationIds.has(nomination.nominationId)) continue
+    seenNominationIds.add(nomination.nominationId)
+    uniqueNominations.push(nomination)
+  }
+
+  // Per-nomination point computation using the v3 recognition policy.
+  // Each nomination earns its own points based on its own characteristics
+  // (context, event level, difficulty, assessment), rather than receiving a
+  // proportional share of the total outstanding merit.
+  const params = RANKING_V3_PARAMETERS
+
+  for (const nomination of uniqueNominations) {
+    // The recognition date comes from the authoritative nomination record.
+    // It is never fabricated and never derived from another event; a
+    // nomination without a date is left for reconciliation rather than
+    // silently zero-assigned.
+    const occurredOn = String(nomination.occurredOn ?? '').trim()
+    if (!occurredOn) continue
+
+    // Build a RecognitionRecord-like object from the nomination data for
+    // v3 policy scoring. Only fields needed for point computation are used.
+    const recognitionKind = normaliseRecognitionKind(
+      // The nomination is already filtered to approved status by listApprovedRecognitionsForSkfId,
+      // but we double-check here for safety.
+      'outstanding'
+    )
+
+    // Only outstanding recognitions earn sporting merit; technical and
+    // sportsmanship nominations stay historical and score nothing.
+    if (recognitionKind !== 'outstanding') {
+      continue
+    }
+
+    // Determine points based on context and available event data.
+    let points = 0
+
+    if (nomination.context === 'examination') {
+      // Examination recognition: points depend on exam level and assessment.
+      const examLevel = normaliseExamLevel(nomination.contextExamLevel)
+      if (examLevel === 'kyu') {
+        points = params.outstandingMerit.examination.kyu
+      } else if (examLevel === 'dan-1') {
+        points = params.outstandingMerit.examination.dan
+      }
+    } else if (nomination.context === 'tournament') {
+      // Tournament recognition: points depend on event level and difficulty band.
+      // Use moderate as default difficulty when not specified.
+      const level = normaliseOfficialLevel(nomination.eventLevel || 'state')
+      const difficulty = resolveDifficultyBand(nomination.eventDifficultyBand || 'moderate')
+      const goldReference =
+        300 *
+        params.competition.levelFactor[level] *
+        params.competition.difficultyFactor[difficulty.band]
+      points = Math.min(
+        params.outstandingMerit.tournamentOutstandingCap,
+        params.outstandingMerit.tournamentOutstandingFactor * goldReference
+      )
+    }
+    // If context is 'other', no outstanding merit points are awarded.
+
+    if (points <= 0) continue
+
+    projections.push({
+      stableSourceId: buildLedgerSourceId(input.athleteId, 'recognition', nomination.nominationId),
+      categoryKey: 'outstanding',
+      points,
+      contributionType: 'recognition',
+      occurredOn,
+      sourceEventId: nomination.eventId || null,
+    })
+  }
+
+  // ── Other families (qualification, competition, examination, development)
+  // remain unchanged – they derive from achievement records with reliable
+  // identities and do not use the old recognitionShare equal-distribution model.
+  const dateFor = (achievement: Record<string, unknown>) => {
+    const value = String(achievement.date ?? '').trim()
+    return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : ''
+  }
   const sourceEventId = (achievement: Record<string, unknown>) =>
     String(achievement.sourceEventId ?? '') || null
 
-  const projections: ShadowLedgerProjection[] = []
   const families: Array<{
     key: 'qualificationPoints' | 'competitionPoints' | 'examinationPoints' | 'outstandingMeritPoints' | 'developmentPoints'
     contributionType: LedgerAwardInput['contributionType']
@@ -292,13 +401,6 @@ export function projectShadowAwards(input: {
       types: [(type) => type.includes('grading') || type.startsWith('exam')],
     },
     {
-      key: 'outstandingMeritPoints',
-      contributionType: 'recognition',
-      categoryKey: 'outstanding',
-      // Recognition credit comes only from persisted approved nominations.
-      types: [],
-    },
-    {
       key: 'developmentPoints',
       contributionType: 'development',
       categoryKey: 'development',
@@ -314,45 +416,21 @@ export function projectShadowAwards(input: {
       return family.types.some((test) => test(type))
     })
 
-    // Recognition is derived from authoritative approved nominations, so a
-    // pending, rejected, duplicated or invalid nomination generates nothing.
-    if (family.categoryKey === 'outstanding') {
-      const approved = input.approvedRecognitions.filter((nomination) =>
-        String(nomination.skfId).toUpperCase()
-          === String((input as { skfId?: string }).skfId ?? '').toUpperCase()
-      )
-      const seenNominations = new Set<string>()
-      for (const nomination of approved) {
-        if (!nomination.nominationId || seenNominations.has(nomination.nominationId)) continue
-        seenNominations.add(nomination.nominationId)
-        projections.push({
-          stableSourceId: buildLedgerSourceId(
-            input.athleteId,
-            'recognition',
-            nomination.nominationId
-          ),
-          categoryKey: 'outstanding',
-          points: recognitionShare(input.summary.outstandingMeritPoints, approved.length),
-          contributionType: 'recognition',
-          occurredOn: '1970-01-01',
-          sourceEventId: nomination.eventId || null,
-        })
-      }
-      continue
-    }
-
     const points = input.summary[family.key]
     if (matching.length === 0 || points === 0) continue
 
     const earliest = [...matching].sort((a, b) => dateFor(a).localeCompare(dateFor(b)))[0]
+    const occurredOn = dateFor(earliest)
+    // An entry without a real date is left unused rather than being dated to a
+    // fabricated value that would misrepresent when the credit was earned.
+    if (!occurredOn) continue
+
     projections.push({
       stableSourceId: buildLedgerSourceId(input.athleteId, family.categoryKey),
-      // Category is per-athlete per contribution family so the identity stays
-      // stable and no event can produce a second credit.
       categoryKey: family.categoryKey,
       points,
       contributionType: family.contributionType,
-      occurredOn: dateFor(earliest),
+      occurredOn,
       sourceEventId: sourceEventId(earliest),
     })
   }

@@ -41,6 +41,27 @@ export const POST = withRoute(
     if (idempotencyKey) {
       const existingOrder = await getShopOrderById(orderId)
       if (existingOrder) {
+        // Verify that the existing order belongs to the same actor/session.
+        // Different actors cannot retrieve another customer's order via replay.
+        const actorSfkId = actor.authenticated && actor.skfId ? actor.skfId : null
+        const existingSfkId = existingOrder.skfId || null
+        if (actorSfkId !== existingSfkId) {
+          throw new ApiError(
+            403,
+            'This order was initiated by a different customer. Replay is only allowed with the same actor.'
+          )
+        }
+        // Verify payload consistency: same actor + same key + same payload returns
+        // the original result. Same key with different payload returns a conflict.
+        // We compare the key checkout parameters that determine the result.
+        const payloadChanged = await hasPayloadChanged(orderId, idempotencyKey, payload)
+        if (payloadChanged) {
+          throw new ApiError(
+            409,
+            'An order exists with this idempotency key but a different payload. '
+            + 'Same key with different payload returns a conflict.'
+          )
+        }
         return NextResponse.json({
           success: true,
           orderId,
@@ -437,4 +458,47 @@ function createOrderId() {
 function createIdempotentOrderId(key: string) {
   const digest = crypto.createHash('sha256').update(key).digest('hex').slice(0, 24).toUpperCase()
   return `SHOP-IDEMP-${digest}`
+}
+
+/**
+ * Check if the checkout payload has changed since the idempotent order was first created.
+ * We compare the essential parameters that determine the checkout result:
+ * - total amount
+ * - points used
+ * - items (product/variant quantities)
+ * - promo code
+ * If any of these differ, the payload has changed and we return a conflict.
+ */
+async function hasPayloadChanged(orderId: string, idempotencyKey: string | null, payload: ShopOrderBody): Promise<boolean> {
+  if (!idempotencyKey) return false
+
+  const existingOrder = await getShopOrderById(orderId)
+  if (!existingOrder) return false
+
+  // Compare points used (client-declared)
+  if (Number(payload.pointsUsed || 0) !== Number(existingOrder.pointsUsed || 0)) return true
+
+  // Compare promo code
+  if ((payload.promoCode || '') !== (existingOrder.promoCode || '')) return true
+
+  // Compare items: check that product/variant quantities are the same
+  const existingItems = existingOrder.items || []
+  const incomingItems = Array.isArray(payload.items) ? payload.items : []
+
+  // If item counts differ, payload changed
+  if (incomingItems.length !== existingItems.length) return true
+
+  // Sort both by productId+variantId and compare quantities
+  const sortCartItem = (item: ShopOrderBody['items'][number]) =>
+    `${item.productId}|${item.variantId}|${item.quantity}`
+  const sortOrderItem = (item: ShopOrderItem) =>
+    `${item.productId}|${item.variantId}|${item.quantity}`
+  const sortedIncoming = incomingItems.map(sortCartItem).sort()
+  const sortedExisting = existingItems.map(sortOrderItem).sort()
+
+  for (let i = 0; i < sortedIncoming.length; i++) {
+    if (sortedIncoming[i] !== sortedExisting[i]) return true
+  }
+
+  return false
 }

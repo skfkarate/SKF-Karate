@@ -5,7 +5,9 @@ import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { getAthleteBySkfIdLive, getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
 import { buildShadowComparison } from '@/lib/ranking/v3-ledger'
 import { readDurableLedgerScore } from '@/lib/ranking/lifetime-ledger-db'
-import { buildV3ShadowForAthlete, buildV3ShadowRows, type AthleteSource } from '@/lib/ranking/v3-adapters'
+import { listApprovedRecognitionsForSkfId } from '@/lib/server/repositories/recognition-reviews'
+import type { ApprovedRecognition } from '@/lib/ranking/v3-adapters'
+import { buildV3ShadowForAthlete, buildV3ShadowRows } from '@/lib/ranking/v3-adapters'
 import { isAchievementPubliclyVisible } from '@/lib/utils/athlete-achievements'
 
 const DIAGNOSTIC_ROLES = new Set(['admin', 'instructor', 'fee_manager', 'fee_viewer'])
@@ -102,27 +104,48 @@ export const GET = withRoute(
       const normalised = (value: string) => value.replace(/mpsc|mp sports club|m p sports club/, 'm p sports club')
       return branch === normalised(scope)
     })
-    const rawAthletes = scopedAthletes
-    const athletes: AthleteSource[] = rawAthletes.map((athlete) => ({
+
+    // Approved recognitions are read from the authoritative nomination records so
+    // the preview, the ledger projection and every other view all calculate from the
+    // same evidence.
+    const scopedSkfIds = scopedAthletes
+      .map((athlete) => String(athlete.skfId || '').trim().toUpperCase())
+      .filter(Boolean)
+    const approvedNomsBySkfId = new Map<string, ApprovedRecognition[]>()
+    await Promise.all([...new Set(scopedSkfIds)].map(async (skfId) => {
+      const { nominations } = await listApprovedRecognitionsForSkfId(skfId)
+      approvedNomsBySkfId.set(
+        skfId,
+        nominations.map((nomination) => ({
+          nominationId: nomination.id,
+          skfId: nomination.skfId ?? '',
+          eventId: nomination.eventId,
+          participantId: nomination.participantId,
+          category: nomination.category,
+          context: nomination.context,
+          contextExamLevel: nomination.contextExamLevel,
+          occurredOn: nomination.approvedAt || nomination.createdAt || '',
+        }))
+      )
+    }))
+
+    // Pending or withdrawn event achievements never enter the shadow ranking.
+    const visible = scopedAthletes.map((athlete) => ({
       id: String(athlete.id ?? ''),
       skfId: String(athlete.skfId ?? ''),
       firstName: String(athlete.firstName ?? ''),
       lastName: String(athlete.lastName ?? ''),
       branchName: String(athlete.branchName ?? ''),
       currentBelt: String(athlete.currentBelt ?? ''),
-      achievements: (athlete.achievements ?? []) as Record<string, unknown>[],
-    }))
-
-    // Pending or withdrawn event achievements never enter the shadow ranking.
-    const visible = athletes.map((athlete) => ({
-      ...athlete,
-      achievements: (athlete.achievements ?? []).filter((achievement: Record<string, unknown>) =>
+      achievements: ((athlete.achievements ?? []) as Record<string, unknown>[]).filter((achievement) =>
         isAchievementPubliclyVisible({
           sourcePublicationState: typeof achievement.sourcePublicationState === 'string'
             ? achievement.sourcePublicationState
             : undefined,
         })
       ),
+      approvedRecognitions:
+        approvedNomsBySkfId.get(String(athlete.skfId || '').trim().toUpperCase()) ?? [],
     }))
 
     const rows = buildV3ShadowRows(visible).slice(0, limit)
@@ -140,14 +163,21 @@ export const GET = withRoute(
         })
       }
     }
+    // Build a minimal ledger state from the visible athletes' legacy achievement
+    // points (from the original award records), not from the durable shadow ledger.
+    // The durable lifetime ledger is a v3 shadow projection; the legacy ranking
+    // engine uses the original pointsAwarded from achievement records.
+    const legacyByAthlete = new Map<string, number>()
+    for (const row of rows) {
+      legacyByAthlete.set(row.athleteId, row.legacyAchievementPoints)
+    }
+
     const comparison = buildShadowComparison({
       legacy: visible.map((athlete) => ({
         athleteId: String(athlete.id ?? athlete.skfId ?? ''),
         skfId: String(athlete.skfId ?? ''),
         athleteName: `${athlete.firstName ?? ''} ${athlete.lastName ?? ''}`.trim(),
-        totalPoints: rows
-          .filter((row) => row.skfId === athlete.skfId)
-          .reduce((sum, row) => sum + row.legacyAchievementPoints, 0),
+        totalPoints: legacyByAthlete.get(athlete.skfId ?? '') ?? 0,
       })),
       shadow: rows.map((row) => ({ athleteId: row.athleteId, totalPoints: row.shadowTotalPoints })),
     })

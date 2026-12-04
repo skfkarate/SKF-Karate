@@ -51,6 +51,19 @@ export type LegacyAchievement = Record<string, unknown> & {
   sourcePublicationState?: unknown
 }
 
+export type ApprovedRecognition = {
+  nominationId: string
+  skfId: string
+  eventId: string
+  participantId: string | null
+  category: string
+  context: string
+  eventLevel?: string | null
+  eventDifficultyBand?: string | null
+  contextExamLevel?: string | null
+  occurredOn?: string | null
+}
+
 export type AthleteSource = {
   id?: string
   athleteId?: string
@@ -61,6 +74,11 @@ export type AthleteSource = {
   currentBelt?: string
   branchName?: string
   achievements?: LegacyAchievement[]
+  /**
+   * Authoritative APPROVED nominations. This is the only source of recognition
+   * merit: a recognitionStatus copied from a result form is never trusted.
+   */
+  approvedRecognitions?: ApprovedRecognition[]
 }
 
 const DIFFICULTY_FROM_LEVEL: Record<number, 'very-easy' | 'easy' | 'moderate' | 'difficult' | 'elite'> = {
@@ -135,7 +153,8 @@ function competitionRecordFrom(
     // A historical record with only a participation entry and no bout data is
     // not evidence of a contest: treat it as unconfirmed contestability.
     uncontested: placementOf(achievement) === 'participation' && bouts === null,
-    judgedPerformance: true,
+    // judgedPerformance requires actual bout evidence, not just absence of participation.
+    judgedPerformance: placementOf(achievement) !== 'participation',
   }
 }
 
@@ -285,10 +304,55 @@ export interface V3ShadowResult {
   reviewRequired: boolean
 }
 
+/**
+ * Approved nominations become recognition records for the shadow score.
+ *
+ * Only `outstanding` recognition earns sporting merit; technical and
+ * sportsmanship nominations stay historical and score nothing.
+ */
+function approvedRecognitionRecords(
+  recognitions: ApprovedRecognition[],
+  athleteSkfId: string
+): RecognitionRecord[] {
+  const normalised = athleteSkfId.trim().toUpperCase()
+  return recognitions
+    .filter((nomination) => String(nomination.skfId || '').trim().toUpperCase() === normalised)
+    .map((nomination) => {
+      // The recognition date comes from the authoritative nomination record.
+      // It is never fabricated and never derived from another event; a
+      // nomination without a date is removed rather than silently zero-assigned
+      // or dated to a substitute value.
+      const occurredOn = String(nomination.occurredOn || '').trim()
+      if (!occurredOn) return null
+
+      return {
+        id: `nomination_${nomination.nominationId}`,
+        kind: 'recognition',
+        date: occurredOn,
+        recognitionKind: 'outstanding',
+        context: (nomination.context || 'tournament') as RecognitionRecord['context'],
+        approved: true,
+        eventId: nomination.eventId || undefined,
+        eventKey: nomination.eventId || undefined,
+        categoryKey: nomination.category || 'other',
+        eventLevel: (nomination.eventLevel || 'state') as RecognitionRecord['eventLevel'],
+        eventDifficultyBand: (nomination.eventDifficultyBand || 'moderate') as RecognitionRecord['eventDifficultyBand'],
+        contextExamLevel: (nomination.contextExamLevel || 'kyu') as RecognitionRecord['contextExamLevel'],
+        nominationId: nomination.nominationId,
+      }
+    })
+    .filter((record) => record !== null) as RecognitionRecord[]
+}
+
 export function buildV3ShadowForAthlete(athlete: AthleteSource): V3ShadowResult {
   const records = legacyAchievementsToV3Records(athlete.achievements ?? [])
+  const approvedRecords = approvedRecognitionRecords(
+    athlete.approvedRecognitions ?? [],
+    text(athlete.skfId) || text(athlete.athleteId)
+  )
+  const allRecords = [...records, ...approvedRecords]
   const belt = text(athlete.currentBelt) || 'white'
-  const summary = lifetimeV3Score(records, {
+  const summary = lifetimeV3Score(allRecords, {
     identity: {
       athleteId: text(athlete.id) || text(athlete.athleteId) || undefined,
       athleteName: text(athlete.athleteName) || [text(athlete.firstName), text(athlete.lastName)].filter(Boolean).join(' '),

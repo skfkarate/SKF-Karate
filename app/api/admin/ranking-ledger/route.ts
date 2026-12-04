@@ -101,6 +101,10 @@ export const POST = withRoute(
     if (!athlete) throw new NotFoundError('Athlete not found.')
     const athleteId = String(athlete.id)
 
+    // Recognition credit is resolved from the authoritative approved nomination
+    // records, never from a status supplied by the client.
+    const { nominations: approvedNominations } = await listApprovedRecognitionsForSkfId(skfId)
+
     if (action === 'project_athlete') {
       const achievements = (athlete.achievements || []) as Parameters<
         typeof buildV3ShadowForAthlete
@@ -113,11 +117,17 @@ export const POST = withRoute(
         branchName: athlete.branchName,
         currentBelt: athlete.currentBelt,
         achievements,
+        approvedRecognitions: approvedNominations.map((nomination) => ({
+          nominationId: nomination.id,
+          skfId: nomination.skfId ?? '',
+          eventId: nomination.eventId,
+          participantId: nomination.participantId,
+          category: nomination.category,
+          context: nomination.context,
+          contextExamLevel: nomination.contextExamLevel,
+          occurredOn: nomination.approvedAt || nomination.createdAt || "",
+        })),
       })
-
-      // Recognition credit is resolved from the authoritative approved
-      // nomination records, never from a status supplied by the client.
-      const { nominations: approvedNominations } = await listApprovedRecognitionsForSkfId(skfId)
 
       const projections = projectShadowAwards({
         athleteId,
@@ -130,6 +140,7 @@ export const POST = withRoute(
           participantId: nomination.participantId,
           category: nomination.category,
           context: nomination.context,
+          occurredOn: nomination.approvedAt || nomination.createdAt || "",
           approvedByStaffId: nomination.approvedByStaffId,
         })),
         summary: preview.summary,
@@ -172,6 +183,9 @@ export const POST = withRoute(
     if (action === 'reverse_entry') {
       const reason = String(body.reason || '').trim()
       if (!reason) throw new ValidationError({ reason: ['A reversal reason is required.'] })
+      // Enforce branch scope: only staff within the athlete's branch may reverse
+      // their ledger entries. Fail closed if the branch scope cannot be resolved.
+      assertBranchScope(staff, athlete.branchName)
       const result = await reverseLedger({
         athleteId,
         stableSourceId,
@@ -190,6 +204,9 @@ export const POST = withRoute(
       if (!Number.isFinite(newPoints) || newPoints < 0) {
         throw new ValidationError({ newPoints: ['A non-negative corrected value is required.'] })
       }
+      // Enforce branch scope: only staff within the athlete's branch may correct
+      // their ledger entries. Fail closed if the branch scope cannot be resolved.
+      assertBranchScope(staff, athlete.branchName)
       const result = await correctLedger({
         athleteId,
         stableSourceId,

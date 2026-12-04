@@ -209,10 +209,14 @@ export async function bindPublicationSignature(input: {
   return { available: true, bound: data === true }
 }
 
+/**
+ * The publication statement reads snake_case fields, so the server-computed
+ * artifacts (camelCase, as produced by the event sync) are adapted here.
+ */
 export interface AthletePublicationOutcome {
-  skfId: string
+  skf_id: string
   achievements: unknown[]
-  currentBelt: string
+  current_belt: string
 }
 
 /**
@@ -243,7 +247,13 @@ export async function publishEventResultsAtomically(input: {
     p_kind: input.kind,
     p_expected_updated_at: input.expectedUpdatedAt ?? null,
     p_results_signature: input.resultsSignature,
-    p_athlete_updates: JSON.stringify(input.athleteUpdates),
+    // PostgREST serialises this value; passing a pre-stringified JSON string
+    // would arrive as a JSON scalar and break jsonb_array_elements.
+    p_athlete_updates: input.athleteUpdates.map((outcome) => ({
+      skf_id: outcome.skf_id,
+      achievements: outcome.achievements,
+      current_belt: outcome.current_belt,
+    })),
   })
 
   if (error) {
