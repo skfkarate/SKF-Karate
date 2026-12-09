@@ -84,6 +84,32 @@ const saveNormalizedCartToStorage = (newCart: CartItem[]) => {
     }
 }
 
+/**
+ * Inventory identity is (productId, variantId): variant ids are only unique
+ * inside one product. Pure helpers shared by the hook.
+ */
+export const addItemToCart = (cart: CartItem[], item: CartItem): CartItem[] => {
+    const existing = cart.find(c => c.productId === item.productId && c.variantId === item.variantId)
+    if (existing) {
+        return cart.map(c =>
+            c.productId === item.productId && c.variantId === item.variantId
+                ? { ...c, ...item, quantity: c.quantity + item.quantity }
+                : c
+        )
+    }
+    return [...cart, item]
+}
+
+export const setItemQuantity = (cart: CartItem[], productId: string, variantId: string, quantity: number): CartItem[] =>
+    quantity <= 0
+        ? removeItemFromCart(cart, productId, variantId)
+        : cart.map(c =>
+            c.productId === productId && c.variantId === variantId ? { ...c, quantity } : c
+        )
+
+export const removeItemFromCart = (cart: CartItem[], productId: string, variantId: string): CartItem[] =>
+    cart.filter(c => !(c.productId === productId && c.variantId === variantId))
+
 const emitCartUpdated = () => {
     if (typeof window === 'undefined') return
     window.dispatchEvent(new Event(CART_UPDATED_EVENT))
@@ -178,31 +204,15 @@ export function useCart(options: UseCartOptions = {}) {
     const addToCart = (item: CartItem) => {
         const normalizedItem = normalizeCartItem(item)
         if (!normalizedItem) return
-
-        const existing = cart.find(c => c.variantId === normalizedItem.variantId)
-        if (existing) {
-            saveCart(cart.map(c =>
-                c.variantId === normalizedItem.variantId
-                    ? { ...c, ...normalizedItem, quantity: c.quantity + normalizedItem.quantity }
-                    : c
-            ))
-        } else {
-            saveCart([...cart, normalizedItem])
-        }
+        saveCart(addItemToCart(cart, normalizedItem))
     }
 
-    const updateQuantity = (variantId: string, quantity: number) => {
-        if (quantity <= 0) {
-            removeFromCart(variantId)
-            return
-        }
-        saveCart(cart.map(c =>
-            c.variantId === variantId ? { ...c, quantity } : c
-        ))
+    const updateQuantity = (productId: string, variantId: string, quantity: number) => {
+        saveCart(setItemQuantity(cart, productId, variantId, quantity))
     }
 
-    const removeFromCart = (variantId: string) => {
-        saveCart(cart.filter(c => c.variantId !== variantId))
+    const removeFromCart = (productId: string, variantId: string) => {
+        saveCart(removeItemFromCart(cart, productId, variantId))
     }
 
     const clearCart = () => {

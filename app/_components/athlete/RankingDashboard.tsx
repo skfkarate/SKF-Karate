@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react'
 import Link from 'next/link'
 import { Search, Trophy, Building2, ChevronDown, X, ArrowUp, ArrowDown, Minus, ChevronRight } from 'lucide-react'
+import { compareRankingEntries } from '@/lib/utils/rankings'
 
 type TabKey = 'overall' | 'dojo'
 type TopN = 10 | 30 | 'all'
@@ -159,9 +160,18 @@ export default function RankingDashboard({ boards = [], dojos = [], totalRanked 
         ? b.items.map((item, index) => ({ ...item, categoryRank: item.categoryRank ?? index + 1 }))
         : []
     } else {
-      const rankedItems = boards
-        .flatMap((board) => board.items)
-        .sort((a, b) => (b.totalPoints || 0) - (a.totalPoints || 0))
+      // The "Overall" tab must agree with the ranking boards. Flattening the
+      // boards without de-duplicating showed an athlete once per category, and
+      // re-sorting by points contradicted the belt-first board order. Use the
+      // same canonical comparator, de-duplicated by athlete.
+      const byAthlete = new Map<string, RankingBoardItem>()
+      for (const board of boards) {
+        for (const item of board.items) {
+          const key = item.athleteId || item.skfId
+          if (key && !byAthlete.has(key)) byAthlete.set(key, item)
+        }
+      }
+      const rankedItems = [...byAthlete.values()].sort(compareRankingEntries)
       list = rankedItems.map((item, i) => ({ ...item, categoryRank: i + 1 }))
     }
     if (activeTab === 'dojo' && selectedDojo) {

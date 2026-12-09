@@ -28,7 +28,7 @@ export const allDojos: DojoRecord[] = [
     timings: 'Mon-Sat: 6:00 AM - 8:00 PM',
     ages: ['Junior', 'Cadet', 'Senior'],
     color: 'gold',
-    desc: 'The beating heart of our association. The SKF Headquarters is where champions are forged under the direct supervision of our Chief Instructor. Equipped with world-class WKF-approved tatami mats, elite conditioning equipment, and an atmosphere of pure discipline.',
+    desc: 'The beating heart of our association. The SKF headquarters is where students train under the direct supervision of the Chief Instructor. Equipped with a training hall, conditioning equipment and an atmosphere of discipline.',
   },
   {
     id: 'central',

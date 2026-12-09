@@ -191,11 +191,18 @@ export default function Navbar() {
                         <Link
                             href="/athlete/search"
                             className={`nav__icon nav__desktop-only ${pathname?.startsWith('/athlete') ? 'nav__icon--active' : ''}`}
-                            aria-label="Search"
+                            aria-label="Search athletes"
                             title="Search Athletes"
                         >
                             <FaSearch />
                             <LinkPendingIndicator className="nav__pending-indicator nav__pending-indicator--icon" />
+                        </Link>
+                        <Link
+                            href="/portal"
+                            className={`nav__portal-link nav__desktop-only ${pathname?.startsWith('/portal') ? 'nav__portal-link--active' : ''}`}
+                            aria-label="Athlete portal"
+                        >
+                            Portal
                         </Link>
 
                         {/* Mobile specific icons */}

@@ -3,7 +3,7 @@ import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
 
 export const metadata = buildSeoMetadata(
   '/gallery',
-  "Browse SKF Karate gallery — dojo training, kata practice, kumite tournaments, belt exams, camps, and student events across Karnataka and India. India's #1 karate association.",
+  "Browse the SKF Karate gallery — dojo training, kata practice, kumite tournaments, belt examinations, camps and student events at our Karnataka training centres.",
   { title: "SKF Karate Gallery | Training Photos | Tournaments & Events | Karnataka" }
 )
 

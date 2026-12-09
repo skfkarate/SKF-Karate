@@ -35,6 +35,9 @@ export const shopOrderBodySchema = z.object({
   items: z.array(shopCartItemSchema).min(1).max(100),
   pointsUsed: z.coerce.number().int().min(0).max(100000).optional().default(0),
   promoCode: z.string().trim().max(80).nullish(),
+  // Optional client-generated key. Replaying the same key returns the existing
+  // order instead of redeeming points or reserving stock twice.
+  idempotencyKey: z.string().trim().min(8).max(120).optional(),
   address: shopOrderAddressSchema.optional(),
 }).strict()
 

@@ -410,14 +410,34 @@ function buildWhatsAppUrl(phone: string, message: string) {
   return `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(message)}`
 }
 
+function normalizeKey(value: unknown) {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isExplicitGlobalScope(value: unknown) {
+  const key = normalizeKey(value)
+  return key === 'all' || key === 'global' || key === 'both'
+}
+
 function branchScope(session: Session) {
-  return String(session.user?.branchScope || 'all').trim()
+  // Preserve explicit scope only; missing/blank scope must not become global.
+  const raw = (session.user as { branchScope?: string } | undefined)?.branchScope
+  return raw === null || raw === undefined ? '' : String(raw).trim()
 }
 
 function canSeeBranch(session: Session, branch?: string | null) {
-  const scope = branchScope(session).toLowerCase()
-  if (!scope || scope === 'all') return true
-  return String(branch || '').trim().toLowerCase() === scope
+  const rawScope = branchScope(session)
+  if (isExplicitGlobalScope(rawScope)) return true
+  const scope = normalizeKey(rawScope)
+  // Missing/blank/malformed scope must never grant unrestricted access.
+  if (!scope) return false
+  return normalizeKey(branch) === scope
 }
 
 function assertWrite(session: Session) {

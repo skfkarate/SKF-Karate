@@ -23,7 +23,7 @@ export const PUBLIC_NAV_ITEMS: NavMenuItem[] = [
     children: [
       { label: 'Find Profile', href: '/athlete/search' },
       { label: 'Official Rankings', href: '/rankings' },
-      { label: 'Honours Board', href: '/honours', disabled: true },
+      { label: 'Honours Board', href: '/honours' },
     ],
   },
   { label: 'Find a Class', href: '/classes' },

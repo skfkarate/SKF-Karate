@@ -71,7 +71,7 @@ export default function BranchDetailClient({ branch, cityName, citySlug, topPerf
                         )}
                         <h1 className="obs-bdetail-hero__title">{branch.name}</h1>
                         <p className="obs-bdetail-hero__desc">
-                            {branch.description || `Premier WKF Karate training program in ${cityName}.`}
+                            {branch.description || `Wado Ryu karate training in ${cityName}.`}
                         </p>
                     </div>
 
@@ -135,11 +135,11 @@ export default function BranchDetailClient({ branch, cityName, citySlug, topPerf
                         </div>
                         <div className="obs-glass-inner">
                             <p style={{ fontSize: '1.05rem', color: 'rgba(255,255,255,0.7)', lineHeight: 1.8, marginBottom: '2rem' }}>
-                                Experience the raw energy of collective progression. Our group classes follow the structured WKF syllabus led meticulously by {branch.sensei}. Test your skills in kumite sparring cycles and ascend the belt ranks alongside dedicated martial artists pursuing the same mastery.
+                                Experience the raw energy of collective progression. Our group classes follow the structured SKF syllabus led meticulously by {branch.sensei}. Test your skills in kumite sparring cycles and ascend the belt ranks alongside dedicated martial artists pursuing the same mastery.
                             </p>
                             <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                                 <div style={{ background: 'rgba(255,255,255,0.05)', padding: '0.6rem 1rem', borderRadius: '8px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem', border: '1px solid rgba(255,255,255,0.05)' }}>
-                                    <FaCheckCircle style={{ color: 'var(--gold)' }}/> WKF Syllabus
+                                    <FaCheckCircle style={{ color: 'var(--gold)' }}/> SKF Syllabus
                                 </div>
                                 <div style={{ background: 'rgba(255,255,255,0.05)', padding: '0.6rem 1rem', borderRadius: '8px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem', border: '1px solid rgba(255,255,255,0.05)' }}>
                                     <FaCheckCircle style={{ color: 'var(--gold)' }}/> Kata & Kumite

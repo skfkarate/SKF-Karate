@@ -670,12 +670,32 @@ async function ensureDraftCertificate(
   return data as unknown as CertificateWorkflowRow
 }
 
+function certificatePublishedAt(certificate: CertificateWorkflowRow): string | null {
+  return typeof certificate.published_at === 'string' && certificate.published_at.trim() !== ''
+    ? certificate.published_at
+    : null
+}
+
 async function publishCertificate(
   enrollment: EnrollmentWorkflowRow,
   certificate: CertificateWorkflowRow,
   publishedBy: string
 ) {
   if (certificate.status === 'revoked' || certificate.status === 'void') return certificate
+
+  // One authoritative outcome: an already-issued certificate is never
+  // re-stamped. Its historical issuance moment, verification code and
+  // registration number stay exactly as published.
+  if (certificate.status === 'issued' && certificatePublishedAt(certificate)) {
+    const publishedAt = new Date().toISOString()
+    if (enrollment.status !== 'completed' || enrollment.certificate_unlocked !== true) {
+      await supabaseAdmin
+        .from('enrollments')
+        .update({ status: 'completed', certificate_unlocked: true, updated_at: publishedAt })
+        .eq('id', enrollment.id)
+    }
+    return certificate
+  }
 
   const publishedAt = new Date().toISOString()
 

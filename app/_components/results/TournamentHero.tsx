@@ -84,7 +84,7 @@ export default function TournamentHero({ stats }: { stats: { totalTournaments: n
         </div>
 
         <div className="res-section__affiliations">
-          <span className="res-section__affiliations-caption">Recognised By</span>
+          <span className="res-section__affiliations-caption">SKF Affiliations</span>
           <div className="res-section__logos">
             <span className="res-section__logo-badge">WKF</span>
             <span className="res-section__logo-badge">KIO</span>

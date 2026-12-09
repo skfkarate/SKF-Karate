@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { cache } from 'react'
 
-import { ApiError } from '../api'
+import { ApiError, ConflictError } from '../api'
 import { isSupabaseReady, supabaseAdmin } from '../supabase'
 import { logger } from '@/src/server/lib/logger'
 import { isPgrst303 } from '@/src/server/lib/pgrst-errors'
@@ -452,7 +452,11 @@ async function createStandaloneEventLive(input: Partial<EventRecord>) {
   return buildUnifiedStoredEvent(mapEventRowToRecord(data))
 }
 
-async function updateStandaloneEventLive(id: string, input: Partial<EventRecord>) {
+async function updateStandaloneEventLive(
+  id: string,
+  input: Partial<EventRecord>,
+  options: { expectedUpdatedAt?: string | null } = {}
+) {
   if (!isSupabaseReady()) {
     throw new ApiError(503, 'Event database is not available.')
   }
@@ -472,15 +476,31 @@ async function updateStandaloneEventLive(id: string, input: Partial<EventRecord>
     throw new ApiError(409, 'A tournament with this slug already exists.')
   }
 
-  const { data, error } = await supabaseAdmin
+  // Optimistic concurrency: when the caller supplies the `updated_at` it read,
+  // only update if the row still carries that value. Without the guard two
+  // administrators who both read participants and save a whole event silently
+  // overwrite each other. `.maybeSingle()` returns null (not an error) for a
+  // zero-row update, which is exactly the "someone changed it first" case.
+  let query = supabaseAdmin
     .from('events')
     .update(mapEventRecordToRow(event))
     .eq('id', id)
-    .select('*')
-    .single()
+
+  if (options.expectedUpdatedAt) {
+    query = query.eq('updated_at', options.expectedUpdatedAt)
+  }
+
+  const { data, error } = await query.select('*').maybeSingle()
 
   if (error) {
     handleEventWriteError(error)
+  }
+
+  if (!data) {
+    if (options.expectedUpdatedAt) {
+      throw new ConflictError('This event changed while you were editing it. Reload and retry.')
+    }
+    return null
   }
 
   return buildUnifiedStoredEvent(mapEventRowToRecord(data))
@@ -507,14 +527,18 @@ export async function createEventRecordLive(input: Partial<EventRecord> | Partia
   return createStandaloneEventLive(input as Partial<EventRecord>)
 }
 
-export async function updateEventRecordLive(id: string, input: Partial<EventRecord> | Partial<TournamentRecord>) {
+export async function updateEventRecordLive(
+  id: string,
+  input: Partial<EventRecord> | Partial<TournamentRecord>,
+  options: { expectedUpdatedAt?: string | null } = {}
+) {
   const tournament = await getTournamentByIdLive(id)
   if (tournament) {
-    const updated = await updateTournamentLive(id, input as Partial<TournamentRecord>)
+    const updated = await updateTournamentLive(id, input as Partial<TournamentRecord>, options)
     return updated ? buildUnifiedTournamentEvent(updated) : null
   }
 
-  return updateStandaloneEventLive(id, input as Partial<EventRecord>)
+  return updateStandaloneEventLive(id, input as Partial<EventRecord>, options)
 }
 
 export async function deleteEventRecordLive(id: string) {

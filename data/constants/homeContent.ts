@@ -6,13 +6,13 @@
 export const homeWhyParentsChooseData = [
   {
     iconType: 'shield',
-    title: 'WKF Certified',
-    desc: 'World Karate Federation-affiliated. Every belt, every grade is internationally recognized.',
+    title: 'Structured Syllabus',
+    desc: 'A defined Wado Ryu syllabus from white belt to black belt, with gradings held several times a year.',
   },
   {
     iconType: 'graduate',
-    title: 'Black Belt Instructors',
-    desc: 'All classes led by certified Dan-graded black belt instructors with competition experience.',
+    title: 'Experienced Instructors',
+    desc: 'Classes led by SKF instructors, with a branch Sensei responsible for each training centre.',
   },
   {
     iconType: 'award',
@@ -95,7 +95,7 @@ export const PHILOSOPHY_SECTION = Object.freeze({
   LABEL: 'Our Philosophy',
   TITLE_1: 'The Art of',
   TITLE_ACCENT: 'Becoming',
-  BODY: 'SKF Karate is not just a martial arts academy — it is a crucible for character. We believe every strike sharpens focus, every kata builds resilience, and every sparring session forges bonds that transcend the mat. Our WKF-certified curriculum blends centuries-old tradition with modern sports science, creating warriors who excel in competition and in life.',
+  BODY: 'SKF Karate is a martial arts academy and a school of character. Every strike sharpens focus, every kata builds resilience, and every sparring session builds trust between training partners. Our Wado Ryu curriculum keeps the tradition of the art while preparing students for graded examination and competition.',
   STAT_YEARS: '15+',
   STAT_YEARS_LABEL: 'Years of Excellence',
   STAT_BELTS: '87',
@@ -143,7 +143,7 @@ export const FAQ_SECTION = Object.freeze({
     },
     {
       question: 'What is the belt grading process?',
-      answer: 'Belt gradings are held every 3-4 months. Students are assessed on kata (forms), kumite (sparring), and theoretical knowledge. Each grading is conducted by senior Dan-graded examiners under WKF standards.',
+      answer: 'Belt gradings are held every 3-4 months. Students are assessed on kata (forms), kumite (sparring), and theoretical knowledge. Each grading is conducted by SKF senior examiners.',
     },
     {
       question: 'How much does it cost?',
@@ -152,13 +152,4 @@ export const FAQ_SECTION = Object.freeze({
   ],
 })
 
-/** Sensei Highlights for homepage */
-export const SENSEI_HIGHLIGHTS = Object.freeze([
-  {
-    name: 'Sensei Irfan',
-    title: 'Chief Instructor & Founder',
-    dan: '4th Dan Black Belt',
-    image: '/gallery/In Dojo 3.jpeg',
-    achievement: 'WKF International Instructor',
-  },
-])
+

@@ -1,10 +1,11 @@
 import type { Session } from 'next-auth'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { ApiError } from '@/lib/server/api'
 import {
   getAthleteBySkfIdLive,
-  updateAthleteLive,
+  updateAthletePhotoFieldLive,
 } from '@/lib/server/repositories/athletes-live'
 import {
   revalidateAthleteSitePaths,
@@ -82,7 +83,7 @@ function assertBodySize(request: Request) {
   }
 }
 
-function sessionFromStaff(staff: AuthUser): Session {
+function sessionFromStaff(staff: AuthUser | null): Session {
   if (!staff?.id || !staff.role) throw new AuthenticationError('FeeTrack staff session is required.')
   if (!FEE_TRACK_ROLES.has(staff.role)) {
     throw new AuthorizationError('This staff account cannot access FeeTrack.')
@@ -97,15 +98,22 @@ function sessionFromStaff(staff: AuthUser): Session {
       id: staff.id,
       name: staff.name || staff.id,
       role: staff.role,
-      branchScope: staff.branchScope || 'all',
+      // Preserve explicit scope only; missing scope must not become global.
+      branchScope: staff.branchScope ?? '',
     },
   } as Session
 }
 
+function isExplicitGlobalScope(value: unknown) {
+  const key = normalizeKey(value)
+  return key === 'all' || key === 'global' || key === 'both'
+}
+
 function assertBranchScope(session: Session, branchName: unknown) {
-  const scope = branchScopeKey((session.user as { branchScope?: string } | undefined)?.branchScope || 'all')
-  if (scope === 'all') return
-  if (branchScopeKey(branchName) === scope) return
+  const rawScope = (session.user as { branchScope?: string } | undefined)?.branchScope
+  if (isExplicitGlobalScope(rawScope)) return
+  const scopeKey = branchScopeKey(rawScope)
+  if (scopeKey && branchScopeKey(branchName) === scopeKey) return
 
   throw new AuthorizationError('This student is outside your FeeTrack scope.')
 }
@@ -131,7 +139,7 @@ async function ensureProfilePhotoBucket() {
   if (!error && data) return
 
   const { error: createError } = await supabaseAdmin.storage.createBucket(PROFILE_PHOTO_BUCKET, {
-    public: true,
+    public: false,
     allowedMimeTypes: [...PROFILE_PHOTO_MIME_TYPES.keys()].filter((mimeType) => mimeType !== 'image/jpg'),
     fileSizeLimit: MAX_PROFILE_PHOTO_BODY_BYTES,
   })
@@ -173,6 +181,19 @@ async function removeOldProfileImages(skfId: string, currentPath: string) {
   }
 }
 
+function assertSafeStoragePath(skfId: string, storagePath: string) {
+  const normalized = String(storagePath || '').trim()
+  if (!normalized || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(normalized) || normalized.includes('..') || normalized.startsWith('/')) {
+    throw new ValidationError({ photo: ['Unsafe profile photo storage path.'] })
+  }
+  if (!normalized.startsWith(`${skfId}/`)) {
+    throw new AuthorizationError('Profile photo path does not belong to this student.')
+  }
+  if (!/\.(webp|jpg|jpeg|png)$/i.test(normalized)) {
+    throw new ValidationError({ photo: ['Invalid profile photo object type.'] })
+  }
+}
+
 async function uploadStoredProfilePhoto(skfId: string, file: File) {
   if (!file || file.size === 0) {
     throw new ValidationError({ photo: ['Upload a profile photo.'] })
@@ -188,6 +209,7 @@ async function uploadStoredProfilePhoto(skfId: string, file: File) {
   await ensureProfilePhotoBucket()
   const extension = imageExtension(file)
   const storagePath = `${skfId}/${skfId}.${extension}`
+  assertSafeStoragePath(skfId, storagePath)
   const buffer = Buffer.from(await file.arrayBuffer())
 
   const { error } = await supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).upload(storagePath, buffer, {
@@ -204,10 +226,11 @@ async function uploadStoredProfilePhoto(skfId: string, file: File) {
 
   await removeOldProfileImages(skfId, storagePath)
 
-  const { data } = supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).getPublicUrl(storagePath)
+  // Store only the private storage object path. The consent-aware photo route
+  // resolves it on demand; never persist or return a public storage URL.
   return {
     path: storagePath,
-    photoUrl: `${data.publicUrl}?v=${Date.now()}`,
+    photoUrl: storagePath,
   }
 }
 
@@ -222,9 +245,8 @@ export async function POST(request: Request) {
     skfId = normaliseSkfId(String(formData.get('skfId') || ''))
     if (!skfId) throw new ValidationError({ skfId: ['SKF ID is required.'] })
 
-    const staffRaw = String(formData.get('staff') || '')
-    const staff = staffRaw ? JSON.parse(staffRaw) as AuthUser : null
-    const session = sessionFromStaff(staff!)
+    const staff = await resolveFeeTrackStaffToken(formData.get('staffToken'))
+    const session = sessionFromStaff(staff)
 
     const athlete = await getAthleteBySkfIdLive(skfId)
     if (!athlete) throw new NotFoundError('Student')
@@ -235,10 +257,7 @@ export async function POST(request: Request) {
     if (!photo) throw new ValidationError({ photo: ['Upload a profile photo.'] })
 
     const uploaded = await uploadStoredProfilePhoto(skfId, photo)
-    const updated = await updateAthleteLive(athlete.id, {
-      ...athlete,
-      photoUrl: uploaded.photoUrl,
-    })
+    const updated = await updateAthletePhotoFieldLive(athlete.id, uploaded.photoUrl)
     if (!updated) throw new NotFoundError('Student')
 
     revalidateAthleteSitePaths(updated.skfId)

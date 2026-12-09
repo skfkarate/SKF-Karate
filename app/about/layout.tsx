@@ -2,8 +2,8 @@ import { buildSeoMetadata } from '@/data/constants/seo'
 
 export const metadata = buildSeoMetadata(
   '/about',
-  "Learn about SKF – Sports Karate Do Fitness and Self-Defense Association, India's #1 digital karate association. Karnataka's top karate federation serving thousands of students with digital profiles, live rankings, and achievement tracking.",
-  { title: "About SKF | India's Best Karate Association | Karnataka's #1 Martial Arts Organization" }
+  "About SKF – Sports Karate Do Fitness and Self-Defense Association, a Wado Ryu Karate-Do association in Karnataka. Student profiles, association rankings and achievement records, and how SKF trains.",
+  { title: "About SKF | Wado Ryu Karate-Do Association in Karnataka" }
 )
 
 export default function AboutLayout({ children }: { children: React.ReactNode }) {

@@ -3,7 +3,7 @@ import { buildBreadcrumbJsonLd, buildFaqJsonLd, buildSeoMetadata } from '@/data/
 
 export const metadata = buildSeoMetadata(
   '/contact',
-  "Find your nearest SKF karate branch. Karate classes in Bangalore (Herohalli, Anjanagar, MPSC), Kunigal, Karnataka and across India. Contact India's #1 karate association – SKF – today.",
+  "Find your nearest SKF Karate training centre — M P Sports Club and Herohalli in Bengaluru, and Kunigal in Karnataka. Contact SKF today.",
   { title: "Contact SKF | Karate Classes Near You | Branches Across Karnataka & India" }
 )
 
@@ -33,7 +33,7 @@ export default function ContactLayout({ children }: { children: React.ReactNode 
     {
       question: 'Are the certificates valid globally?',
       answer:
-        'Yes. As a World Karate Federation (WKF) affiliated academy, our black belt grading and tournament certificates carry immense global recognition.',
+        'SKF records belt gradings and tournament results in each student\'s digital profile, and certificates issued by SKF can be checked through the certificate verification page.',
     },
   ])
 

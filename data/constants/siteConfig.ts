@@ -9,7 +9,7 @@ export const SITE_CONFIG = Object.freeze({
   ORG_NAME: 'SKF Karate',
   ORG_FULL_NAME: 'Sports Karate Do Fitness and Self-Defense Association',
   MOTTO: 'Nothing is Impossible',
-  TAGLINE: "India's #1 Digital Karate Association — Where Every Student's Journey is Tracked and Celebrated",
+  TAGLINE: 'Wado Ryu Karate-Do — The Way of Peace',
   FOUNDED_YEAR: 2011,
   SPORT: 'Karate',
   URL: process.env.NEXT_PUBLIC_APP_URL || 'https://www.skfkarate.org',
@@ -59,19 +59,18 @@ export function absoluteMediaUrl(path = DEFAULT_OG_IMAGE) {
   return absoluteSiteUrl(path)
 }
 
-/** About page dashboard stats */
-export const ORG_STATS = Object.freeze({
-  TOTAL_ATHLETES: '5,100+',
-  BLACK_BELTS: '20+',
-  CHAMPIONSHIPS: '300+',
-  BRANCHES: '5',
-})
-
-/** Legacy highlights shown on the about page */
+/**
+ * About page highlight plaques.
+ *
+ * These deliberately point at the pages that carry the association's real,
+ * published records instead of restating totals that cannot be verified from
+ * any approved source. See OWNER-INPUT-REQUIRED.md — the owner must confirm
+ * the historic totals before any number is shown here.
+ */
 export const LEGACY_HIGHLIGHTS = Object.freeze([
-  'Arjun Raghavendra — National Gold, Kumite Under 67kg, 2025',
-  '87 Official Black Belt Graduations to Date',
-  '6 Consecutive State and National Championships Won',
+  'Published tournament results — see SKF Results',
+  'Current association ranking — see SKF Rankings',
+  'Black belt graduates — see SKF Honours',
 ])
 
 /** Affiliation logos */
@@ -105,7 +104,7 @@ export function buildOrgJsonLd() {
       name: 'Karnataka, India',
     },
     description:
-      "Sports Karate Do Fitness and Self-Defense Association (SKF) is India's #1 karate association and Karnataka's premier karate organization. SKF is India's first fully digital karate association, providing every student with a personal digital profile, live association ranking, complete history tracking of tournaments and achievements, and belt grading records — all preserved digitally.",
+      "Sports Karate Do Fitness and Self-Defense Association (SKF) is a Wado Ryu Karate-Do association based in Karnataka. Every student has a digital profile holding their belt grading history, tournament records and achievements, together with their standing in the association ranking.",
     slogan: SITE_CONFIG.TAGLINE,
     address: {
       '@type': 'PostalAddress',

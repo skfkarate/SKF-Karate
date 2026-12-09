@@ -8,6 +8,7 @@ import { timingSafeStringEqual } from '@/src/server/lib/security'
 import { AdmissionService } from '@/src/server/services/admission.service'
 import { FeeOperationsService } from '@/src/server/services/fee-operations.service'
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { ApiError } from '@/lib/server/api'
 
 const FEE_TRACK_ROLES = new Set(FeeOperationsService.roles)
@@ -33,7 +34,7 @@ function assertApiKey(request: Request) {
   }
 }
 
-function sessionFromStaff(staff: AuthUser): Session {
+function sessionFromStaff(staff: AuthUser | null): Session {
   if (!staff?.id || !staff.role) throw new AuthenticationError('FeeTrack staff session is required.')
   if (!FEE_TRACK_ROLES.has(staff.role)) {
     throw new AuthorizationError('This staff account cannot approve admissions.')
@@ -45,7 +46,8 @@ function sessionFromStaff(staff: AuthUser): Session {
       id: staff.id,
       name: staff.name || staff.id,
       role: staff.role,
-      branchScope: staff.branchScope || 'all',
+      // Preserve explicit scope only; missing/blank scope must not become global.
+      branchScope: staff.branchScope ?? '',
     },
   } as Session
 }
@@ -81,9 +83,8 @@ export async function POST(
     const { id } = await params
     applicationId = id
     const formData = await request.formData()
-    const staffRaw = String(formData.get('staff') || '')
-    const staff = staffRaw ? JSON.parse(staffRaw) as AuthUser : null
-    const session = sessionFromStaff(staff!)
+    const staff = await resolveFeeTrackStaffToken(formData.get('staffToken'))
+    const session = sessionFromStaff(staff)
     const finalPhotoValue = formData.get('finalPhoto')
     const finalPhoto = finalPhotoValue instanceof File ? finalPhotoValue : null
 

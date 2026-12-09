@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { cache } from 'react'
 
 import { calculateAllRanks } from '../../utils/rank'
-import { buildCompetitionResultsFromAthletes, getAthleteRankEntry } from '../../utils/rankings'
+import { buildCompetitionResultsFromAthletes, compareRankingEntries, getAthleteRankEntry } from '../../utils/rankings'
 import { generateSkfId, getBranchCode, normaliseSkfId, parseSkfId } from '../../utils/registration'
 import { ensureInitialWhiteBeltAchievement } from '../../utils/athlete-achievements'
 import { ApiError } from '../api'
@@ -63,6 +63,7 @@ type AthleteDatabaseRow = {
   date_of_birth?: string | null
   gender?: string | null
   photo_url?: string | null
+  photo_storage_path?: string | null
   branch_name?: string | null
   current_belt?: string | null
   join_date?: string | null
@@ -176,7 +177,8 @@ function mapAthleteRowToRecord(row: AthleteDatabaseRow): AthleteRecord {
     lastName: normalizedText(row.last_name),
     dateOfBirth: normalizedText(row.date_of_birth),
     gender: normalizedLowerText(row.gender, 'male'),
-    photoUrl: normalizedText(row.photo_url),
+    // Authoritative: prefer private storage path; photo_url may contain legacy value.
+    photoUrl: normalizedText(row.photo_storage_path) || normalizedText(row.photo_url),
     branchName,
     currentBelt: normalizedLowerText(row.current_belt, 'white'),
     joinDate,
@@ -348,7 +350,7 @@ export async function getAthletesByPhonesLive(phones: string[]): Promise<Athlete
   return (data || []).map(mapAthleteRowToRecord)
 }
 
-async function readAllAthletesFromDatabase(): Promise<AthleteRecord[]> {
+export async function readAllAthletesFromDatabase(): Promise<AthleteRecord[]> {
   const allData: Record<string, unknown>[] = []
   let offset = 0
   const pageSize = 1000
@@ -358,6 +360,7 @@ async function readAllAthletesFromDatabase(): Promise<AthleteRecord[]> {
       .from('athletes')
       .select('*')
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .range(offset, offset + pageSize - 1)
 
     if (error) throw error
@@ -393,7 +396,7 @@ const RANKING_SEARCH_COLUMNS = [
   'is_featured',
 ]
 
-async function readAthletesByColumnsFromDatabase(columns: string[]): Promise<AthleteRecord[]> {
+export async function readAthletesByColumnsFromDatabase(columns: string[]): Promise<AthleteRecord[]> {
   const allData: Record<string, unknown>[] = []
   let offset = 0
   const pageSize = 1000
@@ -403,14 +406,12 @@ async function readAthletesByColumnsFromDatabase(columns: string[]): Promise<Ath
       .from('athletes')
       .select(columns.join(','))
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .range(offset, offset + pageSize - 1)
 
     if (error) throw error
     if (!data || data.length === 0) break
     allData.push(...(data as unknown as Record<string, unknown>[]))
-    if (data.length < pageSize) break
-    offset += pageSize
-
     if (data.length < pageSize) break
     offset += pageSize
   }
@@ -718,8 +719,12 @@ export async function searchAthletesByNameLive(query: string) {
       const priorityDiff = getPriority(aFields) - getPriority(bFields)
       if (priorityDiff !== 0) return priorityDiff
 
-      const pointDiff = Number(bRank?.totalPoints || 0) - Number(aRank?.totalPoints || 0)
-      if (pointDiff !== 0) return pointDiff
+      // Match the canonical ranking order used by /rankings and the boards.
+      const rankDiff = compareRankingEntries(
+        { ...(aRank || {}), currentBelt: a.currentBelt, athleteName: aFields.fullName },
+        { ...(bRank || {}), currentBelt: b.currentBelt, athleteName: bFields.fullName }
+      )
+      if (rankDiff !== 0) return rankDiff
 
       return aFields.fullName.localeCompare(bFields.fullName)
     })
@@ -736,8 +741,11 @@ export async function getFeaturedAthleteSearchResultsLive(limit = 6) {
     .sort((a, b) => {
       const aRank = rankMap.get(String(a.id))
       const bRank = rankMap.get(String(b.id))
-      const pointDiff = Number(bRank?.totalPoints || 0) - Number(aRank?.totalPoints || 0)
-      if (pointDiff !== 0) return pointDiff
+      const rankDiff = compareRankingEntries(
+        { ...(aRank || {}), currentBelt: a.currentBelt, athleteName: `${a.firstName} ${a.lastName}` },
+        { ...(bRank || {}), currentBelt: b.currentBelt, athleteName: `${b.firstName} ${b.lastName}` }
+      )
+      if (rankDiff !== 0) return rankDiff
 
       const featuredDiff = Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured))
       if (featuredDiff !== 0) return featuredDiff
@@ -856,6 +864,191 @@ export async function updateAthleteLive(id: string, input: AthleteInput) {
     handleAthleteWriteError(error)
   }
 
+  return mapAthleteRowToRecord(data)
+}
+
+/**
+ * Column-scoped profile mutation.
+ *
+ * Ordinary profile edits must never be written through the full-record
+ * reconstruction in `updateAthleteLive`: a stale snapshot would overwrite a
+ * concurrent tournament publication, qualification update or reward change.
+ *
+ * Only the columns explicitly supplied are written. `expected` carries the
+ * values the editor loaded, and each supplied column is guarded with a
+ * compare-and-swap predicate so two administrators cannot silently overwrite
+ * one another's correction to the same field. Unrelated fields are never
+ * guarded, so a sporting publication does not invalidate an ordinary edit.
+ */
+export type AthleteProfileColumnPatch = {
+  first_name?: string | null
+  last_name?: string | null
+  parent_name?: string | null
+  phone?: string | null
+  email?: string | null
+  date_of_birth?: string | null
+  gender?: string | null
+}
+
+export async function updateAthleteProfileFieldsLive(
+  id: string,
+  patch: AthleteProfileColumnPatch,
+  expected: AthleteProfileColumnPatch = {},
+) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  for (const [column, value] of Object.entries(patch)) {
+    row[column] = value === undefined ? null : value
+  }
+
+  let query = supabaseAdmin.from('athletes').update(row).eq('id', id)
+  for (const [column, value] of Object.entries(expected)) {
+    if (value === undefined) continue
+    query = value === null ? query.is(column, null) : query.eq(column, value)
+  }
+
+  const { data, error } = await query.select('*').maybeSingle()
+
+  if (error) {
+    handleAthleteWriteError(error)
+  }
+
+  if (!data) {
+    const current = await getAthleteByIdLive(id)
+    if (!current) return null
+    throw new ApiError(
+      409,
+      'This student profile changed since it was opened. Reload the record and try again.',
+    )
+  }
+
+  return mapAthleteRowToRecord(data)
+}
+
+export type AthleteProfileAudit = {
+  actorId: string
+  actorName: string
+  actorRole: string
+  skfId: string
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+  fields: string[]
+}
+
+function isMissingFunctionError(error: unknown) {
+  const maybe = error as { code?: string; message?: string; details?: string }
+  const message = `${maybe?.message || ''} ${maybe?.details || ''}`.toLowerCase()
+  return (
+    maybe?.code === '42883' ||
+    maybe?.code === 'PGRST202' ||
+    message.includes('could not find the function') ||
+    message.includes('function public.update_student_profile_with_audit')
+  )
+}
+
+/**
+ * Atomic profile mutation + audit.
+ *
+ * Migration 070 performs the guarded athlete update and the audit insert in a
+ * single database transaction. If either half fails, neither is committed, so
+ * a successful save can never exist without its audit record. If the migration
+ * has not been applied the write fails closed instead of silently downgrading
+ * to a best-effort audit.
+ */
+export async function updateAthleteProfileWithAuditLive(
+  id: string,
+  patch: AthleteProfileColumnPatch,
+  expected: AthleteProfileColumnPatch,
+  audit: AthleteProfileAudit,
+  expectedBranchName?: string | null,
+) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('update_student_profile_with_audit', {
+    p_athlete_id: id,
+    p_patch: patch,
+    p_expected: expected,
+    p_expected_branch: expectedBranchName ?? null,
+    p_actor_id: audit.actorId,
+    p_actor_name: audit.actorName,
+    p_actor_role: audit.actorRole,
+    p_skf_id: audit.skfId,
+    p_before: audit.before,
+    p_after: audit.after,
+    p_metadata: { fields: audit.fields },
+  })
+
+  if (error) {
+    if (isMissingFunctionError(error)) {
+      throw new ApiError(
+        503,
+        'Atomic student-profile auditing is not installed. Apply migration 070 before editing profiles.',
+      )
+    }
+    handleAthleteWriteError(error)
+  }
+
+  if (!data) {
+    const current = await getAthleteByIdLive(id)
+    if (!current) return null
+    throw new ApiError(
+      409,
+      'This student profile changed since it was opened. Reload the record and try again.',
+    )
+  }
+
+  return mapAthleteRowToRecord(data as AthleteDatabaseRow)
+}
+
+/**
+ * Column-scoped sporting mutation used by event publication and visibility
+ * flips. It writes only `achievements` and `current_belt`, so a concurrent
+ * name, contact or photograph correction is preserved.
+ */
+export async function updateAthleteSportingFieldsLive(
+  id: string,
+  patch: { achievements?: AthleteAchievement[]; currentBelt?: string },
+) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  if (patch.achievements !== undefined) row.achievements = patch.achievements
+  if (patch.currentBelt !== undefined) row.current_belt = patch.currentBelt
+
+  const { data, error } = await supabaseAdmin
+    .from('athletes')
+    .update(row)
+    .eq('id', id)
+    .select('*')
+    .maybeSingle()
+
+  if (error) handleAthleteWriteError(error)
+  if (!data) return null
+  return mapAthleteRowToRecord(data)
+}
+
+/** Column-scoped photograph mutation; contacts and sporting history are untouched. */
+export async function updateAthletePhotoFieldLive(id: string, photoUrl: string) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('athletes')
+    .update({ photo_url: photoUrl || null, updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .select('*')
+    .maybeSingle()
+
+  if (error) handleAthleteWriteError(error)
+  if (!data) return null
   return mapAthleteRowToRecord(data)
 }
 

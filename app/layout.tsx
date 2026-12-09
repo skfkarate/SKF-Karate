@@ -34,7 +34,7 @@ const headingFont = Outfit({
 export const metadata: Metadata = {
   ...buildSeoMetadata(
     '/',
-    "SKF (Sports Karate Do Fitness and Self-Defense Association) — India's #1 karate association and Karnataka's premier karate club. Unique digital student ranking & history tracking. Karate training, tournaments, self-defense in Bangalore (Herohalli, Anjanagar), Kunigal & all Karnataka."
+    "SKF (Sports Karate Do Fitness and Self-Defense Association) — a Wado Ryu Karate-Do association in Karnataka. Every student keeps a digital record of belt gradings, tournament results and achievements. Karate training, tournaments and self-defence in Bengaluru (M P Sports Club, Herohalli) and Kunigal."
   ),
   metadataBase: new URL(getCanonicalOrigin()),
   manifest: '/manifest.json',

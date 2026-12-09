@@ -8,18 +8,18 @@ import { absoluteMediaUrl, absoluteSiteUrl, DEFAULT_OG_IMAGE, generateCanonicalU
    ══════════════════════════════════════════════════════════════ */
 
 export const SEO_TITLE =
-  "SKF Karate | India's #1 Digital Karate Association | Student Tracking & Rankings | Karnataka's Premier Martial Arts Club"
+  "SKF Karate | Wado Ryu Karate-Do in Karnataka | Student Records, Rankings & Tournaments"
 
 export const SEO_TITLE_SHORT = 'SKF Karate'
 
 export const SEO_KEYWORDS =
-  'SKF, SKF Karate, Sports Karate Do Fitness and Self-Defense Association, karate association India, best karate India, Karnataka karate, Bangalore karate, Kunigal karate, Herohalli karate, Anjanagar karate, Ullal Nagar karate, karate training Bangalore, karate tournament India, self-defense Karnataka, martial arts Bangalore, digital karate association India, student ranking karate, karate history tracking, karate profile India, karate for kids Bangalore, karate championship Karnataka, number one karate India, best karate Karnataka, karate near me Bangalore, karate classes Magadi Road, karate Sunkadakatte, karate Vijayanagar, karate Rajajinagar, karate Malleshwaram, karate JP Nagar, karate Banashankari, karate Electronic City, karate Whitefield, karate Indiranagar, kumite, kata, black belt India, karate federation, shotokan karate, karate dojo, kihon, kobudo, self-defense classes, karate for adults, karate for women, online karate student tracking India, karate student ranking system India, karate belt tracking, karate achievement records, modern karate association India, karate blog India, martial arts blog, karate tips, learn karate online, karate guide, best karate blog'
+  'SKF, SKF Karate, Sports Karate Do Fitness and Self-Defense Association, Wado Ryu karate, karate Karnataka, karate Bangalore, karate Bengaluru, karate Kunigal, karate Herohalli, karate M P Sports Club, karate Mallathahalli, karate training Bangalore, karate tournament Karnataka, self-defense Karnataka, martial arts Bangalore, karate student records, karate student ranking, karate belt grading, karate for kids Bangalore, karate for adults, kumite, kata, kihon, bunkai, black belt grading, karate dojo Karnataka, karate association Karnataka'
 
 export const SEO_ROBOTS =
   'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1'
 
 export const SEO_IMAGE_ALT =
-  "SKF Karate – India's #1 Digital Karate Association | Student Rankings | Karnataka"
+  "SKF Karate – Wado Ryu Karate-Do in Karnataka | Student Records & Rankings"
 
 /* ══════════════════════════════════════════════════════════════
    HELPER UTILITIES
@@ -96,9 +96,9 @@ export function buildSeoMetadata(
     openGraph: {
       type: 'website',
       siteName: 'SKF – Sports Karate Do Fitness and Self-Defense Association',
-      title: "SKF | India's #1 Digital Karate Association | Student Rankings & History Tracking | Karnataka's Premier Karate Club",
+      title: "SKF | Wado Ryu Karate-Do, Karnataka | Student Records, Rankings & Tournaments",
       description:
-        "SKF (Sports Karate Do Fitness and Self-Defense Association) — India's only karate association with digital student profiles, live rankings, and full achievement tracking. Expert karate training in Bangalore (Herohalli, Anjanagar, Ullal Nagar), Kunigal, and all Karnataka. Join India's #1 karate club.",
+        "SKF (Sports Karate Do Fitness and Self-Defense Association) — Wado Ryu Karate-Do training in Bengaluru and Kunigal, Karnataka. Every student keeps a digital record of belt gradings, tournament results and achievements. Karate classes for children, adults and families.",
       url: canonicalUrl,
       locale: 'en_IN',
       images: [
@@ -112,9 +112,9 @@ export function buildSeoMetadata(
     },
     twitter: {
       card: 'summary_large_image',
-      title: "SKF | India's #1 Karate Association | Digital Student Tracking | Karnataka's Premier Club",
+      title: "SKF | Wado Ryu Karate-Do, Karnataka | Student Records & Belt Grading",
       description:
-        "SKF — India's first digital karate association. Student profiles, live rankings, full achievement tracking + expert karate training across Bangalore & Karnataka.",
+        "SKF — Wado Ryu Karate-Do in Karnataka. Student records, belt grading history and tournament results, plus training for all ages at our Bengaluru and Kunigal centres.",
       images: [
         {
           url: imageUrl,
@@ -159,7 +159,7 @@ export function buildHomeJsonLd() {
         },
         image: imageUrl,
         description:
-          "Sports Karate Do Fitness and Self-Defense Association (SKF) is India's #1 karate association and Karnataka's premier karate organization. SKF is India's first fully digital karate association, providing every student with a personal digital profile, live association ranking, complete history tracking of tournaments and achievements, and belt grading records — all preserved digitally. We offer professional karate-do training, national-level karate tournament hosting, self-defense programs, and martial arts fitness courses across Bangalore (Herohalli, Anjanagar, Ullal Nagar), Kunigal, and all of Karnataka.",
+          "Sports Karate Do Fitness and Self-Defense Association (SKF) is a Wado Ryu Karate-Do association based in Karnataka. Every enrolled student has a digital profile recording belt gradings, tournament participation and achievements, so a student's progress can be reviewed at any time. SKF offers karate-do training, belt grading, self-defence and fitness classes at its Bengaluru and Kunigal training centres.",
         sport: 'Karate',
         foundingDate: String(SITE_CONFIG.FOUNDED_YEAR),
         foundingLocation: {
@@ -198,8 +198,8 @@ export function buildHomeJsonLd() {
           'Belt Grading', 'Black Belt', 'Kobudo', 'Bunkai', 'WKF Karate',
         ],
         keywords:
-          'SKF karate, karate India, Karnataka karate, Bangalore karate, Kunigal karate, Herohalli karate, Anjanagar karate, Ullal Nagar karate, digital karate association, student karate ranking, karate history tracking, best karate association India, number one karate Karnataka, karate tournament India, self-defense Karnataka, martial arts Bangalore',
-        slogan: "India's #1 Digital Karate Association — Where Every Student's Journey is Tracked and Celebrated",
+          'SKF karate, karate Karnataka, karate Bangalore, karate Kunigal, karate Herohalli, karate M P Sports Club, karate Mallathahalli, Wado Ryu karate, student karate records, karate belt grading, karate tournament Karnataka, self-defence Karnataka, martial arts Bangalore',
+        slogan: 'Wado Ryu Karate-Do — The Way of Peace',
         hasOfferCatalog: {
           '@type': 'OfferCatalog',
           name: 'SKF Karate Programs & Benefits',
@@ -208,8 +208,8 @@ export function buildHomeJsonLd() {
               '@type': 'Offer',
               itemOffered: {
                 '@type': 'Service',
-                name: 'Digital Student Profile & Ranking System',
-                description: "Every SKF student receives a personal digital profile within the association, complete with a live ranking, full grading history, tournament records, and achievement archives. India's only karate association offering full digital student tracking.",
+                name: 'Student Records & Association Ranking',
+                description: "Every SKF student has a digital profile holding their belt grading history, tournament records and achievement archive, together with their standing in the association ranking.",
               },
             },
             {
@@ -217,15 +217,15 @@ export function buildHomeJsonLd() {
               itemOffered: {
                 '@type': 'Service',
                 name: 'Professional Karate Training',
-                description: 'Expert karate-do training for all levels — white belt to black belt. Kata, kumite, kihon, and practical application training under nationally certified coaches.',
+                description: 'Karate-do training for all levels — white belt to black belt. Kata, kumite, kihon and practical application training under SKF instructors.',
               },
             },
             {
               '@type': 'Offer',
               itemOffered: {
                 '@type': 'Service',
-                name: 'Karate Tournament Organization & Participation',
-                description: 'SKF organizes and participates in district, state, and national karate championships. Students have a clear pathway to compete at the highest levels.',
+                name: 'Karate Tournaments',
+                description: 'SKF students take part in district, state and national karate competitions, and SKF organises competitions for its members.',
               },
             },
             {
@@ -257,7 +257,7 @@ export function buildHomeJsonLd() {
               itemOffered: {
                 '@type': 'Service',
                 name: 'Belt Grading & Digital Certification',
-                description: "Official belt grading from white belt through all colored belts to black belt (dan grades). All certifications and grading history stored digitally in the student's profile.",
+                description: "Official belt grading from white belt through the coloured belts to black belt (dan grades). Certifications and grading history are recorded in the student's profile.",
               },
             },
           ],
@@ -282,7 +282,7 @@ export function buildHomeJsonLd() {
         alternateName: 'SKF Karate India',
         url: homepageUrl,
         description:
-          "India's #1 Karate Association. SKF – Sports Karate Do Fitness and Self-Defense Association. Digital student tracking, live rankings, karate training, tournaments, self-defense, and fitness programs across Karnataka, Bangalore, and Kunigal.",
+          'SKF – Sports Karate Do Fitness and Self-Defense Association. Wado Ryu Karate-Do training, belt grading, student records and tournaments in Bengaluru and Kunigal, Karnataka.',
         potentialAction: {
           '@type': 'SearchAction',
           target: {
@@ -307,10 +307,10 @@ export function buildHomeJsonLd() {
         mainEntity: [
           {
             '@type': 'Question',
-            name: 'What makes SKF different from other karate associations in India?',
+            name: "How does SKF record a student's progress?",
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "SKF – Sports Karate Do Fitness and Self-Defense Association is India's first and only fully digital karate association. Every student enrolled at SKF receives a personal digital profile within the association, complete with a live ranking in the association, full grading history, tournament participation records, and a permanent archive of past achievements. No paper records are ever lost. Students can track their complete journey from white belt to black belt — and beyond. This transparent, technology-driven approach to karate makes SKF unique not just in Karnataka but across all of India.",
+              text: 'Every student enrolled at SKF has a digital profile holding their belt grading history, tournament participation records and a permanent archive of past achievements. Students and parents can review the complete journey from white belt to black belt at any time.',
             },
           },
           {
@@ -318,23 +318,23 @@ export function buildHomeJsonLd() {
             name: 'Does SKF track student rankings and achievements digitally?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "Yes. SKF operates a unique digital student management system where every student has their own profile, live ranking within the association, and a complete digital history of all gradings, belt levels, tournament results, and achievements. This makes SKF India's most transparent and technologically advanced karate association. Students and parents can always access a clear, up-to-date record of the student's progress.",
+              text: 'Yes. Every student has a digital profile with their standing in the association ranking and a complete digital history of gradings, belt levels, tournament results and achievements. Students and parents can always access a clear, up-to-date record of progress.',
             },
           },
           {
             '@type': 'Question',
-            name: 'What is the best karate association in India?',
+            name: 'What style of karate does SKF teach?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "Sports Karate Do Fitness and Self-Defense Association (SKF) is widely recognized as India's #1 karate association. SKF combines traditional karate excellence with modern digital management — each student receives a personal digital profile with live rankings, grading history, and achievement tracking. With branches across Karnataka, Bangalore, and Kunigal, SKF trains students from white belt to black belt and produces champions at district, state, and national levels.",
+              text: 'SKF teaches Wado Ryu Karate-Do. Training covers kihon (basics), kata (forms) and kumite (sparring), with belt grading from white belt to black belt and preparation for district, state and national competition.',
             },
           },
           {
             '@type': 'Question',
-            name: 'Which is the number one karate club in Karnataka?',
+            name: 'Where does SKF train?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "SKF – Sports Karate Do Fitness and Self-Defense Association is Karnataka's premier and number one karate club, headquartered in Kunigal with branches across Bangalore and the entire state of Karnataka.",
+              text: 'SKF trains at its M P Sports Club and Herohalli centres in Bengaluru and at its Kunigal centre in Karnataka. Contact SKF to confirm current batch timings at each centre.',
             },
           },
           {
@@ -350,7 +350,7 @@ export function buildHomeJsonLd() {
             name: 'What is SKF Karate?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "SKF stands for Sports Karate Do Fitness and Self-Defense Association. It is India's top karate organization offering professional karate-do training, competitive karate tournaments, self-defense programs, and martial arts fitness courses. SKF is Karnataka's most respected karate federation.",
+              text: 'SKF stands for Sports Karate Do Fitness and Self-Defense Association, a Wado Ryu Karate-Do association in Karnataka. SKF provides karate-do training, belt grading, tournament participation, self-defence and fitness classes for children and adults.',
             },
           },
           {
@@ -366,7 +366,7 @@ export function buildHomeJsonLd() {
             name: 'Does SKF offer karate classes for kids in Bangalore?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'Yes. SKF has specialized junior karate programs for children in Bangalore. The program builds discipline, confidence, focus, and physical fitness in children from age 5 and above, taking them through a structured curriculum from white belt to black belt. Kids karate is available at SKF branches across Herohalli, Anjanagar, Ullal Nagar, and other Bangalore locations.',
+              text: 'Yes. SKF runs junior karate programmes for children. The programme builds discipline, confidence, focus and physical fitness, taking students through a structured curriculum from white belt to black belt. Classes for children are held at the SKF Bengaluru centres.',
             },
           },
           {
@@ -374,7 +374,7 @@ export function buildHomeJsonLd() {
             name: 'Does SKF offer self-defense classes?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'Yes. SKF provides practical self-defense training for women, children, and adults as a core part of its programs. The self-defense courses are based on proven karate-do techniques and are available at all SKF branches across Karnataka.',
+              text: 'Yes. SKF provides practical self-defence training for women, children and adults as a core part of its programs. The self-defence classes are based on karate-do techniques and are taught at SKF training centres.',
             },
           },
           {
@@ -382,7 +382,7 @@ export function buildHomeJsonLd() {
             name: 'Where is SKF karate located?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'SKF – Sports Karate Do Fitness and Self-Defense Association has branches across Bangalore including Herohalli, Anjanagar, and Ullal Nagar, as well as its headquarters in Kunigal, Karnataka. Contact SKF to find the nearest branch to your area in Bangalore or elsewhere in Karnataka.',
+              text: 'SKF – Sports Karate Do Fitness and Self-Defense Association trains at M P Sports Club and Herohalli in Bengaluru, and at Kunigal in Karnataka. Contact SKF to find the nearest centre and current timings.',
             },
           },
           {
@@ -390,7 +390,7 @@ export function buildHomeJsonLd() {
             name: 'Which is the best karate class in Herohalli Bangalore?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "SKF – Sports Karate Do Fitness and Self-Defense Association offers karate training in Herohalli, Bangalore. SKF is India's #1 karate association and Karnataka's premier karate club, serving students in Herohalli, Anjanagar, Magadi Road, Sunkadakatte, and nearby areas of West Bangalore.",
+              text: 'SKF – Sports Karate Do Fitness and Self-Defense Association offers karate training at its Herohalli centre in Bengaluru, serving Herohalli and nearby areas of West Bengaluru. Contact the centre for current batch timings.',
             },
           },
           {
@@ -398,7 +398,7 @@ export function buildHomeJsonLd() {
             name: "How does SKF's student ranking system work?",
             acceptedAnswer: {
               '@type': 'Answer',
-              text: "SKF operates a unique, fully digital student ranking system. Every student enrolled at SKF is assigned a rank within the association based on their belt level, grading performance, and tournament achievements. This rank is updated in real time as students progress. Unlike traditional associations, SKF's transparent ranking allows students and parents to always know exactly where a student stands, providing motivation and a clear path for improvement. The entire history — every belt grading, every tournament result — is permanently stored in the student's digital profile.",
+              text: 'Every student enrolled at SKF is assigned a rank within the association based on their belt level, grading performance and tournament achievements. The rank is updated as results are published. The full history — every belt grading and every published tournament result — is recorded in the student\'s digital profile.',
             },
           },
           {
@@ -406,7 +406,7 @@ export function buildHomeJsonLd() {
             name: 'What are the benefits of joining SKF karate?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'SKF membership benefits include: (1) Personal digital student profile with live ranking in the association, (2) Complete digital history tracking of all gradings, tournaments, and achievements, (3) Professional karate training from white belt to black belt under certified instructors, (4) Access to district, state, and national karate tournaments, (5) Practical self-defense training, (6) Specialized kids karate programs, (7) Karate fitness and conditioning, (8) Official belt grading and certification, and (9) Membership in India\'s most organized and technology-driven karate association.',
+              text: 'SKF membership includes: (1) a digital student profile with the student\'s standing in the association ranking, (2) a complete digital record of gradings, tournaments and achievements, (3) karate training from white belt to black belt under SKF instructors, (4) the opportunity to take part in district, state and national karate tournaments, (5) practical self-defence training, (6) junior programmes for children, (7) fitness and conditioning, and (8) official belt grading and certification.',
             },
           },
         ],
@@ -415,9 +415,9 @@ export function buildHomeJsonLd() {
       /* ── 4. Branch LocalBusiness — Herohalli ── */
       {
         '@type': ['SportsActivityLocation', 'LocalBusiness'],
-        name: 'SKF Karate — Herohalli Branch, Bangalore',
+        name: 'SKF Karate — Herohalli, Bengaluru',
         description:
-          "SKF Sports Karate Do Fitness and Self-Defense Association — Herohalli, Bangalore. India's #1 karate association brings world-class karate training, self-defense classes, and kids karate programs to Herohalli, Anjanagar, Magadi Road, Sunkadakatte, and surrounding areas of West Bangalore.",
+          'SKF Sports Karate Do Fitness and Self-Defense Association — Herohalli, Bengaluru. Karate-do training, belt grading, self-defence classes and junior programmes at the Herohalli centre.',
         url: absoluteSiteUrl('/classes/bangalore/herohalli'),
         telephone: CONTACT.PHONE,
         address: {
@@ -443,7 +443,7 @@ export function buildHomeJsonLd() {
         ],
         priceRange: '₹₹',
         parentOrganization: { '@id': `${homepageUrl}#organization` },
-        keywords: 'karate Herohalli, karate classes Herohalli, martial arts Herohalli, self-defense Herohalli Bangalore, karate near Anjanagar, karate Magadi Road, karate Sunkadakatte, SKF Herohalli, best karate West Bangalore',
+        keywords: 'karate Herohalli, karate classes Herohalli, martial arts Herohalli, self-defence Herohalli Bengaluru, SKF Herohalli, Wado Ryu Herohalli',
       },
 
       /* ── 5. Branch LocalBusiness — MPSC / Ullal ── */
@@ -451,7 +451,7 @@ export function buildHomeJsonLd() {
         '@type': ['SportsActivityLocation', 'LocalBusiness'],
         name: 'SKF Karate — M P Sports Club Branch, Bangalore',
         description:
-          "SKF Sports Karate Do Fitness and Self-Defense Association — M P Sports Club, Bangalore. Expert karate training, kumite and kata coaching, women's self-defense, and junior karate programs in Mallathahalli and surrounding South-West Bangalore areas.",
+          'SKF Sports Karate Do Fitness and Self-Defense Association — M P Sports Club, Bengaluru. Karate-do training, kumite and kata coaching, self-defence classes and junior programmes in Mallathahalli and surrounding areas of Bengaluru.',
         url: absoluteSiteUrl('/classes/bangalore/mp-sports-club'),
         telephone: CONTACT.PHONE,
         address: {
@@ -464,36 +464,15 @@ export function buildHomeJsonLd() {
         },
         priceRange: '₹₹',
         parentOrganization: { '@id': `${homepageUrl}#organization` },
-        keywords: 'karate Mallathahalli Bangalore, karate classes Ullal Nagar, martial arts Ullal Nagar, self-defense Ullal Nagar, SKF Ullal Nagar, karate near Ullal Nagar, karate Baby Colony',
+        keywords: 'karate Mallathahalli, karate classes M P Sports Club, martial arts Mallathahalli Bengaluru, self-defence Mallathahalli, SKF M P Sports Club',
       },
 
-      /* ── 6. Branch LocalBusiness — Anjanagar ── */
+      /* ── 6. Branch LocalBusiness — Kunigal ── */
       {
         '@type': ['SportsActivityLocation', 'LocalBusiness'],
-        name: 'SKF Karate — Anjanagar Branch, Bangalore',
+        name: 'SKF Karate — Kunigal',
         description:
-          "SKF Sports Karate Do Fitness and Self-Defense Association — Anjanagar, Bangalore. High-quality karate-do classes for kids, adults, and professional karateka in the heart of Anjanagar.",
-        url: absoluteSiteUrl('/classes/bangalore/anjanagar'),
-        telephone: CONTACT.PHONE,
-        address: {
-          '@type': 'PostalAddress',
-          streetAddress: 'Anjanagar',
-          addressLocality: 'Bengaluru',
-          addressRegion: 'Karnataka',
-          postalCode: '560091',
-          addressCountry: 'IN',
-        },
-        priceRange: '₹₹',
-        parentOrganization: { '@id': `${homepageUrl}#organization` },
-        keywords: 'karate Anjanagar Bangalore, karate classes Anjanagar, SKF Anjanagar',
-      },
-
-      /* ── 7. Branch LocalBusiness — Kunigal HQ ── */
-      {
-        '@type': ['SportsActivityLocation', 'LocalBusiness'],
-        name: 'SKF Karate — Kunigal Headquarters',
-        description:
-          "Headquarters of SKF Sports Karate Do Fitness and Self-Defense Association in Kunigal, Karnataka. Premier martial arts and karate training center serving Tumkur district.",
+          'SKF Sports Karate Do Fitness and Self-Defense Association training centre in Kunigal, Karnataka, serving Kunigal and the surrounding Tumkur district.',
         url: absoluteSiteUrl('/classes/kunigal/kunigal'),
         telephone: CONTACT.PHONE,
         address: {

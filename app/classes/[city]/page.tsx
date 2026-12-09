@@ -64,7 +64,7 @@ export default async function CityPage({ params }: { params: Promise<{ city: str
                     <span className="obs-hero__line1">{city.name}</span>
                 </h1>
                 <p className="obs-hero__sub">
-                    Traditional WKF karate training across {city.branches.length} {city.branches.length === 1 ? 'location' : 'locations'}
+                    Wado Ryu karate training at {city.branches.length} {city.branches.length === 1 ? 'location' : 'locations'}
                     {city.schools.length > 0 && ` and ${city.schools.length} school programs`}
                 </p>
 

@@ -2,6 +2,7 @@ import type { Athlete } from '@/data/types'
 import { calculatePoints, calculateResultPoints, normaliseEventTier, normaliseResult } from "./points"
 import { normaliseSkfId } from "./registration"
 import { getBeltOrder } from "@/data/constants/belts"
+import { filterPublicAchievements } from './athlete-achievements'
 
 type RankingOptions = {
   currentDate?: Date
@@ -56,7 +57,7 @@ export function normaliseDiscipline(category: string | null | undefined) {
 
 export function buildCompetitionResultsFromAthletes(athletes: Athlete[] = []) {
   return athletes.flatMap((athlete) => {
-    const achievements = athlete.achievements || []
+    const achievements = filterPublicAchievements(athlete.achievements)
 
     return achievements
       .filter((achievement) => achievement.type?.startsWith("tournament"))
@@ -124,7 +125,7 @@ export function isWhiteBeltOnly(athlete: { currentBelt?: string; achievements?: 
   const belt = String(athlete.currentBelt || 'white').toLowerCase()
   if (belt !== 'white') return false
 
-  const achievements = athlete.achievements || []
+  const achievements = filterPublicAchievements(athlete.achievements)
   // Only has enrollment-type achievements (no belt-grading, no tournament results)
   return achievements.every((a) => {
     const type = String(a.type || '')
@@ -163,7 +164,7 @@ export function getAthleteRankingCategory(athlete: Athlete, allResults: Array<{ 
   }
 }
 
-export function compareRankingEntries(a: { currentBelt?: string; beltOrder?: number; totalPoints?: number; goldCount?: number; silverCount?: number; bronzeCount?: number; fightWinCount?: number; tournamentCount?: number; mostRecentResultAt?: string; athleteName?: string }, b: { currentBelt?: string; beltOrder?: number; totalPoints?: number; goldCount?: number; silverCount?: number; bronzeCount?: number; fightWinCount?: number; tournamentCount?: number; mostRecentResultAt?: string; athleteName?: string }) {
+export function compareRankingEntries(a: { currentBelt?: string | null; beltOrder?: number | null; totalPoints?: number | null; goldCount?: number | null; silverCount?: number | null; bronzeCount?: number | null; fightWinCount?: number | null; tournamentCount?: number | null; mostRecentResultAt?: string | null; athleteName?: string | null }, b: { currentBelt?: string | null; beltOrder?: number | null; totalPoints?: number | null; goldCount?: number | null; silverCount?: number | null; bronzeCount?: number | null; fightWinCount?: number | null; tournamentCount?: number | null; mostRecentResultAt?: string | null; athleteName?: string | null }) {
   // Primary: belt level (higher belt = higher rank)
   const aBeltOrder = a.beltOrder ?? getBeltOrder(a.currentBelt ?? 'white')
   const bBeltOrder = b.beltOrder ?? getBeltOrder(b.currentBelt ?? 'white')

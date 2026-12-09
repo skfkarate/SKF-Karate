@@ -241,8 +241,9 @@
 
 .hero__actions {
   display: flex;
-  gap: 1.5rem;
+  gap: 1rem;
   justify-content: center;
+  flex-wrap: wrap;
 }
 
 .hero__reveal {
@@ -932,4 +933,25 @@
   background: rgba(255, 183, 3, 0.05);
   border-color: var(--gold);
   color: var(--gold);
+}
+
+
+.hero__proof {
+  margin-top: 1.25rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(255,255,255,0.52);
+}
+
+@media (max-width: 640px) {
+  .hero__actions { flex-direction: column; align-items: stretch; }
+  .hero__btn { width: 100%; }
+  .hero__proof { letter-spacing: 0.08em; font-size: 0.72rem; line-height: 1.7; }
+}
+
+.hero__btn--portal {
+  border-color: rgba(255,183,3,0.22);
+  background: rgba(255,183,3,0.06);
 }

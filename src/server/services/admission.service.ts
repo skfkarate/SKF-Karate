@@ -652,8 +652,11 @@ async function uploadFinalProfilePhoto(skfId: string, photo: PhotoUpload) {
 
   if (error) throw error
 
-  const { data } = supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).getPublicUrl(path)
-  return data.publicUrl
+  // Store the object PATH, not `getPublicUrl()`. A public bucket URL bypasses
+  // consent/active/public-profile checks and cannot be revoked when consent is
+  // withdrawn. The consent-aware `/api/profile-photos/[skfId]` route reads the
+  // object with the service-role client after re-checking eligibility.
+  return path
 }
 
 export async function convertFinalProfilePhotoToWebp(photo: PhotoUpload): Promise<PhotoUpload> {

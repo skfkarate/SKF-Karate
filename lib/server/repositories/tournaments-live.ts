@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { cache } from 'react'
 
-import { ApiError } from '../api'
+import { ApiError, ConflictError } from '../api'
 import { isSupabaseReady, supabaseAdmin } from '../supabase'
 import { logger } from '@/src/server/lib/logger'
 import { isPgrst303 } from '@/src/server/lib/pgrst-errors'
@@ -36,6 +36,7 @@ export type TournamentDatabaseRow = {
   affiliated_body?: string | null
   status?: TournamentRecord['status']
   is_published?: boolean | null
+  is_results_published?: boolean | null
   is_featured?: boolean | null
   show_in_journey?: boolean | null
   created_at?: string | null
@@ -102,6 +103,10 @@ function normaliseTournamentPayload(
     affiliatedBody: input.affiliatedBody || existing?.affiliatedBody || '',
     isPublished:
       typeof input.isPublished === 'boolean' ? input.isPublished : existing?.isPublished ?? false,
+    isResultsPublished:
+      typeof input.isResultsPublished === 'boolean'
+        ? input.isResultsPublished
+        : existing?.isResultsPublished ?? false,
     isFeatured:
       typeof input.isFeatured === 'boolean' ? input.isFeatured : existing?.isFeatured ?? false,
     showInJourney:
@@ -118,6 +123,14 @@ function normaliseTournamentPayload(
 }
 
 export function mapTournamentRowToRecord(row: TournamentDatabaseRow): TournamentRecord {
+  const isPublished = Boolean(row.is_published)
+  // `is_results_published` is nullable only for rows that pre-date the
+  // publication gate. A NULL value is never evidence that results were
+  // approved: only an explicit true exposes results. Historical rows therefore
+  // require an explicit reconciliation decision before their results are
+  // public again.
+  const isResultsPublished = row.is_results_published === true
+
   return {
     id: row.id || '',
     slug: row.slug || '',
@@ -139,7 +152,8 @@ export function mapTournamentRowToRecord(row: TournamentDatabaseRow): Tournament
         : { gold: 0, silver: 0, bronze: 0 },
     affiliatedBody: row.affiliated_body || '',
     status: row.status || 'draft',
-    isPublished: Boolean(row.is_published),
+    isPublished,
+    isResultsPublished,
     isFeatured: Boolean(row.is_featured),
     showInJourney: Boolean(row.show_in_journey),
     createdAt: row.created_at || new Date().toISOString(),
@@ -171,6 +185,7 @@ function mapTournamentRecordToRow(record: TournamentRecord): Record<string, unkn
     affiliated_body: record.affiliatedBody || null,
     status: record.status || 'draft',
     is_published: Boolean(record.isPublished),
+    is_results_published: Boolean(record.isResultsPublished),
     is_featured: Boolean(record.isFeatured),
     show_in_journey: Boolean(record.showInJourney),
     results_applied_at: record.resultsAppliedAt || null,
@@ -246,10 +261,22 @@ export async function getAllTournamentsAdminLive() {
   return cloneTournamentData(sortByDateDesc(await getTournamentDataset()))
 }
 
+export function hideUnpublishedResults(tournament: TournamentRecord): TournamentRecord {
+  if (tournament.isResultsPublished) return tournament
+  return {
+    ...tournament,
+    results: [],
+    winners: [],
+    medals: { gold: 0, silver: 0, bronze: 0 },
+    resultsAppliedAt: '',
+  }
+}
+
 export async function getAllTournamentsLive() {
   const tournaments = await getTournamentDataset()
   return cloneTournamentData(
     sortByDateDesc(tournaments.filter((tournament) => tournament.isPublished))
+      .map(hideUnpublishedResults)
   )
 }
 
@@ -348,7 +375,11 @@ export async function createTournamentLive(input: Partial<TournamentRecord>) {
   return mapTournamentRowToRecord(data)
 }
 
-export async function updateTournamentLive(id: string, input: Partial<TournamentRecord>) {
+export async function updateTournamentLive(
+  id: string,
+  input: Partial<TournamentRecord>,
+  options: { expectedUpdatedAt?: string | null } = {}
+) {
   if (!isSupabaseReady()) {
     throw new ApiError(503, 'Tournament database is not available.')
   }
@@ -362,15 +393,29 @@ export async function updateTournamentLive(id: string, input: Partial<Tournament
     throw new ApiError(409, 'A tournament with this slug already exists.')
   }
 
-  const { data, error } = await supabaseAdmin
+  // Optimistic concurrency (see updateStandaloneEventLive). A tournament's
+  // participants/results live in JSONB columns, so a whole-record save from a
+  // stale read would discard a concurrent registration or result edit.
+  let query = supabaseAdmin
     .from('tournaments')
     .update(mapTournamentRecordToRow(tournament))
     .eq('id', id)
-    .select('*')
-    .single()
+
+  if (options.expectedUpdatedAt) {
+    query = query.eq('updated_at', options.expectedUpdatedAt)
+  }
+
+  const { data, error } = await query.select('*').maybeSingle()
 
   if (error) {
     handleTournamentWriteError(error)
+  }
+
+  if (!data) {
+    if (options.expectedUpdatedAt) {
+      throw new ConflictError('This tournament changed while you were editing it. Reload and retry.')
+    }
+    return null
   }
 
   return mapTournamentRowToRecord(data)

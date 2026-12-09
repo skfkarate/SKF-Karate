@@ -36,7 +36,7 @@ function getAlternateCanonicalHost(canonicalHost: string) {
     : `www.${canonicalHost}`
 }
 
-function buildContentSecurityPolicy(nonce: string) {
+function buildContentSecurityPolicy(nonce: string, { secure }: { secure: boolean }) {
   const isDev = process.env.NODE_ENV !== 'production'
   const scriptSources = [
     "'self'",
@@ -87,7 +87,10 @@ function buildContentSecurityPolicy(nonce: string) {
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    'upgrade-insecure-requests',
+    // Only upgrade when the origin is actually served over HTTPS. On a plain
+    // HTTP origin (local/integration runtime) this directive rewrites
+    // same-origin subresource + prefetch requests to https:// and breaks them.
+    ...(secure ? ['upgrade-insecure-requests'] : []),
   ].join('; ')
 }
 
@@ -229,7 +232,11 @@ async function verifyPortalJwt(token: string | undefined): Promise<PortalJwtPayl
 
 export async function proxy(request: NextRequest) {
   const nonce = generateNonce()
-  const csp = buildContentSecurityPolicy(nonce)
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+  const secure = forwardedProto
+    ? forwardedProto === 'https'
+    : request.nextUrl.protocol === 'https:'
+  const csp = buildContentSecurityPolicy(nonce, { secure })
   const requestHeaders = new Headers(request.headers)
   requestHeaders.set('Content-Security-Policy', csp)
   requestHeaders.set('x-nonce', nonce)

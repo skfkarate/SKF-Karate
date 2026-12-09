@@ -59,8 +59,10 @@ type AthleteInfo = {
   countryFlag?: string
   id: string
   age: number
-  totalBouts: number
+  totalBouts: number | null
+  totalBoutsKnown?: boolean
   winRate: string
+  winRateKnown?: boolean
   branchName?: string
   branchHref?: string
   publicProfileHref?: string
@@ -247,11 +249,15 @@ function AthleteHero({
                 <span className="aph-stat__lbl">Country</span>
               </div>
               <div className="aph-stat">
-                <span className="aph-stat__val">{athleteInfo.totalBouts}</span>
+                <span className="aph-stat__val" title={!athleteInfo.totalBoutsKnown ? 'Historical bout data not fully recorded' : undefined}>
+                  {athleteInfo.totalBoutsKnown === false ? '—' : athleteInfo.totalBouts ?? 0}
+                </span>
                 <span className="aph-stat__lbl">Bouts</span>
               </div>
               <div className="aph-stat">
-                <span className="aph-stat__val">{athleteInfo.winRate}</span>
+                <span className="aph-stat__val" title={!athleteInfo.winRateKnown ? 'Historical win count not fully recorded' : undefined}>
+                  {athleteInfo.winRateKnown === false ? '—' : athleteInfo.winRate}
+                </span>
                 <span className="aph-stat__lbl">Win Rate</span>
               </div>
             </div>
@@ -376,7 +382,7 @@ function TabbedCompetitions({ categories }: { categories: CompetitionCategory[];
             )}
             <span className="ap-cat-overview__rank-label">RANK</span>
             <span className="ap-cat-overview__rank-pts">
-              {cat.points ? `${cat.points.toLocaleString('en-IN')} points` : ''}
+              {typeof cat.points === 'number' ? `${cat.points.toLocaleString('en-IN')} points` : 'Ranking unavailable'}
             </span>
           </div>
 
@@ -433,7 +439,7 @@ function TabbedCompetitions({ categories }: { categories: CompetitionCategory[];
                   <td>{r.type}</td>
                   <td>{r.category}</td>
                   <td className="ctr"><MedalBadge rank={r.rank} /></td>
-                  <td className="ctr">{r.wins}</td>
+                  <td className="ctr" title={r.wins == null ? 'Historical win count not recorded' : undefined}>{r.wins == null ? '—' : r.wins}</td>
                   <td className={`ctr ${(r.actual ?? 0) > 0 ? 'ap-tbl__gold-text' : ''}`}>{r.points}</td>
                 </tr>
               ))}
@@ -443,7 +449,7 @@ function TabbedCompetitions({ categories }: { categories: CompetitionCategory[];
                 </tr>
               )}
             </tbody>
-            {cat.points ? (
+            {typeof cat.points === 'number' ? (
             <tfoot>
               <tr className="ap-tbl__foot">
                 <td colSpan={7}>Total Points: <strong className="ap-tbl__accent">{cat.points.toLocaleString()}</strong></td>
@@ -504,10 +510,10 @@ function BeltJourney({ beltExaminations, beltColors }: { beltExaminations: { dat
                       </div>
                     </td>
                     <td className="ctr" style={{ color: 'var(--gold)', fontWeight: 700 }}>{ex.grade}</td>
-                    <td>{ex.examiner}</td>
+                    <td>{ex.examiner || <span className="ap-muted">Not recorded</span>}</td>
                     <td>{ex.dojo}</td>
                     <td className="ctr">
-                      <span className={`ap-pill ${ex.result === 'Pass' ? 'ap-pill--pass' : 'ap-pill--fail'}`}>{ex.result}</span>
+                      <span className={`ap-pill ${ex.result === 'Pass' ? 'ap-pill--pass' : ex.result === 'Not Promoted' ? 'ap-pill--fail' : 'ap-pill--pending'}`}>{ex.result}</span>
                     </td>
                   </tr>
                 )

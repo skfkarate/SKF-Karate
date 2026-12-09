@@ -138,4 +138,26 @@ describe('shop logic', () => {
       '/Shop/Weapons/Nunchaku/nunchaku1.png'
     )
   })
+
+  it('normalizes a partial points balance to the 100-point redemption step', () => {
+    const product = createProduct({
+      id: 'prd_partial_points',
+      price: 400,
+      variants: [{ id: 'prd_partial_points_std', size: 'M', stock: 10 }],
+    })
+
+    const prepared = buildPreparedShopOrder({
+      catalog: [product],
+      items: [{ productId: product.id, variantId: 'prd_partial_points_std', quantity: 1 }],
+      actor: { authenticated: true },
+      availablePoints: 5,
+      requestedPoints: 100,
+    })
+
+    // A 5-point balance cannot fund a 100-point block, so no points are used
+    // and the RPC never receives a non-step redemption request.
+    expect(prepared.pointsUsed).toBe(0)
+    expect(prepared.pointsDiscount).toBe(0)
+    expect(prepared.total).toBe(400)
+  })
 })

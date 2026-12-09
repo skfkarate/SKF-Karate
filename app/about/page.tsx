@@ -1,18 +1,20 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import Image from 'next/image'
-import { FaCheckCircle, FaTrophy, FaBuilding, FaUsers, FaMedal, FaShieldAlt, FaCertificate, FaMapMarkerAlt } from 'react-icons/fa'
+import { FaCheckCircle, FaTrophy, FaBuilding, FaUsers, FaShieldAlt, FaCertificate, FaMapMarkerAlt } from 'react-icons/fa'
 import { getPublicExecutiveCommitteeLive } from '@/lib/server/repositories/senseis-live'
+import { getAllCitiesLive } from '@/lib/server/repositories/classes-live'
 import type { SenseiBranchAssignment, SenseiProfile } from '@/lib/types/sensei'
 import JsonLdScript from '@/components/JsonLdScript'
 import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
+import { absoluteSiteUrl } from '@/data/constants/siteConfig'
 
 export const metadata: Metadata = buildSeoMetadata(
     '/about',
     'Learn about SKF Karate, a Karnataka karate association training students in traditional karate, self-defense, kata, kumite, and black belt discipline.'
 )
 
-import { buildOrgJsonLd, ORG_STATS, LEGACY_HIGHLIGHTS, AFFILIATIONS, SITE_CONFIG } from '@/data/constants/siteConfig'
+import { buildOrgJsonLd, LEGACY_HIGHLIGHTS, AFFILIATIONS, SITE_CONFIG } from '@/data/constants/siteConfig'
 import './about.css'
 
 function formatAssignmentLabel(assignments: SenseiBranchAssignment[] = []) {
@@ -35,6 +37,7 @@ export default async function AboutPage() {
     const founder = committee.find((instructor) => instructor.isFounder) || committee[0]
     const activeCommittee = committee.filter((instructor) => instructor.id !== founder.id)
     const jsonLd = buildOrgJsonLd()
+    const trainingCentreCount = (await getAllCitiesLive()).reduce((sum, city) => sum + city.branches.length, 0)
     const breadcrumbJsonLd = buildBreadcrumbJsonLd('About', '/about')
 
     const founderSchema = {
@@ -43,13 +46,13 @@ export default async function AboutPage() {
         name: founder.name,
         jobTitle: founder.title,
         description: `Founder and Chief Instructor at SKF Karate. ${founder.dan} grade in traditional karate.`,
-        image: `https://www.skfkarate.org${founder.imageUrl}`,
+        image: absoluteSiteUrl(founder.imageUrl),
         worksFor: {
             '@type': 'Organization',
             name: 'SKF – Sports Karate Do Fitness and Self-Defense Association',
-            sameAs: 'https://www.skfkarate.org'
+            sameAs: absoluteSiteUrl('/')
         },
-        knowsAbout: ['Karate', 'Martial Arts', 'Self-Defense', 'Kumite', 'Kata', 'WKF']
+        knowsAbout: ['Karate', 'Karate-Do', 'Wado Ryu', 'Self-Defence', 'Kumite', 'Kata']
     }
 
     return (
@@ -82,31 +85,31 @@ export default async function AboutPage() {
                 </div>
 
                 <h1 className="abt-hero__title">
-                    <span className="abt-hero__title-line">15 Years Of</span>
-                    <span className="abt-hero__title-accent">Excellence</span>
+                    <span className="abt-hero__title-line">Wado Ryu</span>
+                    <span className="abt-hero__title-accent">Karate-Do</span>
                 </h1>
                 
                 <p className="abt-hero__subtitle">
-                    Forging elite martial artists through rigorous WKF-certified discipline. SKF Karate has become Karnataka’s standard for combative excellence.
+                    SKF Karate teaches Wado Ryu Karate-Do — the Way of Peace — at its Bengaluru and Kunigal training centres. Training covers kihon, kata and kumite, with belt grading from white belt to black belt and a digital record of every student&apos;s progress.
                 </p>
 
                 {/* ── STATS BENTO ── */}
                 <div className="abt-stats-bento">
                     <div className="abt-stat-card">
-                        <div className="abt-stat-val">{ORG_STATS.TOTAL_ATHLETES}</div>
-                        <div className="abt-stat-lbl"><FaUsers style={{ color: 'var(--gold)' }}/> Athletes</div>
+                        <div className="abt-stat-val">{SITE_CONFIG.FOUNDED_YEAR}</div>
+                        <div className="abt-stat-lbl"><FaBuilding style={{ color: 'var(--gold)' }}/> Established</div>
                     </div>
                     <div className="abt-stat-card">
-                        <div className="abt-stat-val">{ORG_STATS.BLACK_BELTS}</div>
-                        <div className="abt-stat-lbl"><FaMedal style={{ color: 'var(--gold)' }}/> Black Belts</div>
+                        <div className="abt-stat-val">{trainingCentreCount}</div>
+                        <div className="abt-stat-lbl"><FaMapMarkerAlt style={{ color: 'var(--gold)' }}/> Training Centres</div>
                     </div>
                     <div className="abt-stat-card">
-                        <div className="abt-stat-val">{ORG_STATS.CHAMPIONSHIPS}</div>
-                        <div className="abt-stat-lbl"><FaTrophy style={{ color: 'var(--gold)' }}/> Championships</div>
+                        <div className="abt-stat-val">Wado&nbsp;Ryu</div>
+                        <div className="abt-stat-lbl"><FaCertificate style={{ color: 'var(--gold)' }}/> Style</div>
                     </div>
                     <div className="abt-stat-card">
-                        <div className="abt-stat-val">{ORG_STATS.BRANCHES}</div>
-                        <div className="abt-stat-lbl"><FaBuilding style={{ color: 'var(--gold)' }}/> Branches</div>
+                        <div className="abt-stat-val">Bengaluru & Kunigal</div>
+                        <div className="abt-stat-lbl"><FaUsers style={{ color: 'var(--gold)' }}/> Where We Train</div>
                     </div>
                 </div>
             </header>
@@ -118,18 +121,18 @@ export default async function AboutPage() {
                         <div className="abt-section__tag">Our History</div>
                         <h2 className="abt-section__title">The Establishment</h2>
                         <h3>Founder & Technical Director: {founder.name}</h3>
-                        <p>
-                            Founded in {SITE_CONFIG.FOUNDED_YEAR}, SKF Karate has carefully structured a world-class martial arts curriculum deeply rooted in authentic WKF standards. What began as a single dojo has rapidly expanded into a premier coaching establishment dedicated to tactical mastery, self-defense, and elite tournament performance.
+                                        <p>
+                            Founded in {SITE_CONFIG.FOUNDED_YEAR}, SKF Karate teaches Wado Ryu Karate-Do&nbsp;— the Way of Peace. What began as a single dojo is now taught at training centres in Bengaluru and Kunigal, with a structured syllabus from white belt to black belt.
                         </p>
                         <p>
-                            We operate strictly as an educational institution with verified coaching methodologies. Under elite guidance, we prioritize bio-mechanics and fight intelligence, ensuring our athletes dominate on the competitive stage.
+                            Training is organised as a school of character as well as a sport: kihon, kata and kumite are taught together, and students who choose to compete are prepared for district, state and national tournaments.
                         </p>
                         
                         <div className="abt-quote">
                             <div className="abt-quote__text">
-                                &quot;Our singular mission is to build highly resilient, confident athletes equipped completely for the real world.&quot;
+                                SKF Karate trains students to stay composed under pressure&nbsp;— on the mat, in grading and in competition.
                             </div>
-                            <div className="abt-quote__author">— {founder.name}</div>
+                            <div className="abt-quote__author">SKF Karate</div>
                         </div>
                     </div>
                     
@@ -160,7 +163,7 @@ export default async function AboutPage() {
                         <div className="abt-section__tag">Results</div>
                         <h2 className="abt-section__title">The Champions&apos; Legacy</h2>
                         <p>
-                            Over a decade of rigorous training has yielded unparalleled results cross multiple national and state platforms. Our athletes consistently break barriers and redefine combat excellence.
+                            SKF students compete at district, state and national karate competitions, and sit belt gradings from white belt through the coloured belts to black belt. Results and gradings appear on the public results and rankings pages once they are published.
                         </p>
                         
                         <div className="abt-plaque-list">
@@ -185,7 +188,7 @@ export default async function AboutPage() {
                     <div className="abt-section__tag">Leadership</div>
                     <h2 className="abt-section__title">Executive Committee</h2>
                     <p className="abt-section__sub">
-                        Composed of our most senior Masters, the Executive Committee ensures an unparalleled standard of education, tactical mastery, and athlete safety.
+                        The people who lead SKF Karate and set the standard of teaching at every training centre.
                     </p>
                 </div>
 
@@ -229,7 +232,7 @@ export default async function AboutPage() {
             {/* ═══════ AFFILIATIONS & TRUST CENTER ═══════ */}
             <section className="abt-section" style={{ paddingTop: '2rem' }}>
                 <div className="abt-trust-center">
-                    <h2 className="abt-section__title" style={{ fontSize: '1.8rem', marginBottom: '3rem' }}>Global & National Affiliates</h2>
+                    <h2 className="abt-section__title" style={{ fontSize: '1.8rem', marginBottom: '3rem' }}>Affiliations</h2>
                     
                     <div className="abt-affil-grid">
                         {AFFILIATIONS.map((logo, i) => (
@@ -240,13 +243,13 @@ export default async function AboutPage() {
                     <div className="abt-trust-badges">
                         <div className="abt-trust-badge">
                             <FaShieldAlt />
-                            <div className="abt-trust-badge__title">Verified Safety</div>
-                            <div className="abt-trust-badge__desc">All instructors hold government background clearances & First Aid certs.</div>
+                            <div className="abt-trust-badge__title">Qualified Instruction</div>
+                            <div className="abt-trust-badge__desc">Classes are led by SKF instructors and led at each centre by the branch Sensei.</div>
                         </div>
                         <div className="abt-trust-badge">
                             <FaCheckCircle />
-                            <div className="abt-trust-badge__title">Digital Integrity</div>
-                            <div className="abt-trust-badge__desc">All issued SKF certificates are strictly and digitally cross-verifiable online.</div>
+                            <div className="abt-trust-badge__title">Recorded Progress</div>
+                            <div className="abt-trust-badge__desc">Belt gradings, tournament results and achievements are recorded in each student&apos;s digital profile.</div>
                         </div>
                     </div>
                 </div>
@@ -260,7 +263,7 @@ export default async function AboutPage() {
                         <div className="abt-section__tag" style={{ marginBottom: '1rem' }}>Take Action</div>
                         <h3 className="abt-cta-title">Ready To Join The Legacy?</h3>
                         <p className="abt-cta-desc">
-                            Step onto the tatami. Forge unparalleled discipline, tactical mastery, and resilience with Karnataka&apos;s premier WKF academy.
+                            Train Wado Ryu Karate-Do at an SKF centre. Book a trial class to meet the instructors and watch a session.
                         </p>
                         <Link href="/book-trial" className="abt-cta-btn">
                             <span>Book Your Free Trial</span>

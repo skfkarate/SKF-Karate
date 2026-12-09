@@ -1,6 +1,7 @@
 import type { Session } from 'next-auth'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { ApiError } from '@/lib/server/api'
 import {
   createBranchTimetable,
@@ -93,7 +94,7 @@ function assertBodySize(request: Request) {
   }
 }
 
-function sessionFromStaff(staff: AuthUser): Session {
+function sessionFromStaff(staff: AuthUser | null): Session {
   if (!staff?.id || !staff.role) throw new AuthenticationError('FeeTrack staff session is required.')
   if (!FEE_TRACK_ROLES.has(staff.role)) {
     throw new AuthorizationError('This staff account cannot access FeeTrack.')
@@ -108,14 +109,23 @@ function sessionFromStaff(staff: AuthUser): Session {
       id: staff.id,
       name: staff.name || staff.id,
       role: staff.role,
-      branchScope: staff.branchScope || 'all',
+      // Preserve explicit scope only; missing/blank scope must not become global.
+      branchScope: staff.branchScope ?? '',
     },
   } as Session
 }
 
+function isExplicitGlobalScope(value: unknown) {
+  const key = normalizeKey(value)
+  return key === 'all' || key === 'global' || key === 'both'
+}
+
 function assertBranchScope(session: Session, branch: BranchTarget) {
-  const scope = normalizeKey((session.user as { branchScope?: string } | undefined)?.branchScope || 'all')
-  if (!scope || scope === 'all') return
+  const rawScope = (session.user as { branchScope?: string } | undefined)?.branchScope
+  const scope = normalizeKey(rawScope)
+  if (isExplicitGlobalScope(rawScope)) return
+  // Missing/blank/malformed scope must never grant unrestricted access.
+  if (!scope) throw new AuthorizationError('This branch is outside your FeeTrack scope.')
   if (normalizeKey(branch.label) === scope || normalizeKey(branch.slug) === scope) return
   try {
     if (branchTarget(scope).slug === branch.slug) return
@@ -265,9 +275,8 @@ export async function POST(request: Request) {
     assertBodySize(request)
 
     const formData = await request.formData()
-    const staffRaw = String(formData.get('staff') || '')
-    const staff = staffRaw ? JSON.parse(staffRaw) as AuthUser : null
-    const session = sessionFromStaff(staff!)
+    const staff = await resolveFeeTrackStaffToken(formData.get('staffToken'))
+    const session = sessionFromStaff(staff)
     const branch = branchTarget(formData.get('branch'))
     branchLabel = branch.label
     assertBranchScope(session, branch)

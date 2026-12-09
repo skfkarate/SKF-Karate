@@ -25,7 +25,7 @@ function JsonLd() {
         name: 'How long does it take to get a black belt?',
         acceptedAnswer: {
           '@type': 'Answer',
-          text: 'At SKF Karate, the average time to reach black belt is 4–5 years of consistent training, following the WKF curriculum.',
+          text: 'At SKF Karate, reaching black belt typically takes several years of consistent training, following the SKF belt grading syllabus.',
         },
       },
     ],

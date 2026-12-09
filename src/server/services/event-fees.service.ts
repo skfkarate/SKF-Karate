@@ -1,6 +1,6 @@
 import type { Session } from 'next-auth'
 
-import { kyuBelts } from '@/data/seed/kyuBelts'
+import { BELTS } from '@/data/constants/belts'
 import { getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
 import { getActiveBBProgram, getAllBBCandidates } from '@/lib/server/repositories/blackbelt-live'
 import { getAllEventsAdminLive, getEventByIdAdminLive } from '@/lib/server/repositories/events-live'
@@ -66,6 +66,16 @@ type EventParticipant = {
   branchName?: string | null
   belt?: string | null
   photoUrl?: string | null
+  registrationCategories?: string[] | null
+  registrationAgeGroup?: string | null
+  registrationWeightCategory?: string | null
+  registrationWeightVerified?: boolean | null
+  registrationParentConfirmed?: boolean | null
+  registrationApproved?: boolean | null
+  registrationAttendance?: 'present' | 'absent' | null
+  registrationWithdrawn?: boolean | null
+  registrationFeeCategory?: string | null
+  registrationNotes?: string | null
 }
 
 type EventLike = {
@@ -86,6 +96,21 @@ type EventFeeConfig = EventFeeConfigInput & {
   status: string
 }
 
+/**
+ * Authoritative per-participation prices (migration 080). Only keys that were
+ * explicitly configured are present; every other key is undefined and falls
+ * through to the next pricing dimension.
+ */
+export type ParticipationPrices = {
+  kata?: number
+  kumite?: number
+  both?: number
+  kataTeam?: number
+  kumiteTeam?: number
+}
+
+export type ParticipationKind = 'kata' | 'kumite' | 'both' | 'kataTeam' | 'kumiteTeam'
+
 type ExistingFeeRow = {
   id: string
   skf_id: string
@@ -95,28 +120,37 @@ type ExistingFeeRow = {
   receipt_id?: string | null
   branch_snapshot?: string | null
   source_id?: string | null
+  month?: number | string | null
+  year?: number | null
+  metadata?: Record<string, unknown> | null
 }
 
-const BELT_SEQUENCE = kyuBelts.map((belt) => {
-  const label = belt.belt
-  const compact = label
+const BELT_SEQUENCE = BELTS.map((belt) => {
+  const compact = belt.label
     .toLowerCase()
     .replace(/\bbelt\b/g, '')
     .trim()
-  const key = compact.replace(/\s+/g, '-')
+  const key = belt.colour
   return {
     key,
-    label,
-    kyu: belt.kyu,
+    label: belt.label,
+    kyu: belt.kyuOrDan,
+    order: belt.order,
     aliases: new Set([
       key,
-      label.toLowerCase(),
+      key.replace(/-/g, ' '),
+      key.replace(/-/g, ''),
       compact,
       compact.replace(/\s+/g, ''),
       compact.replace(/\s+/g, '-'),
+      belt.label.toLowerCase(),
     ]),
   }
 })
+
+// Legacy seven-item vocabulary used the bare words "green" and "brown".
+// These cannot be resolved safely to a specific intermediate grade.
+const AMBIGUOUS_BELT_KEYS = new Set(['green', 'brown'])
 
 function requireFeeDatabase() {
   if (!isSupabaseReady()) {
@@ -150,10 +184,6 @@ function assertWrite(session: Session) {
   }
 }
 
-function branchScope(session: Session) {
-  return String((session.user as { branchScope?: string } | undefined)?.branchScope || 'all').trim()
-}
-
 function normalizeKey(value?: string | null) {
   return String(value || '')
     .trim()
@@ -164,12 +194,24 @@ function normalizeKey(value?: string | null) {
     .trim()
 }
 
+function isExplicitGlobalScope(value: unknown) {
+  const key = normalizeKey(String(value ?? ''))
+  return key === 'all' || key === 'global' || key === 'both'
+}
+
+function branchScope(session: Session) {
+  // Preserve explicit scope only; missing/blank scope must not become global.
+  const raw = (session.user as { branchScope?: string } | undefined)?.branchScope
+  return raw === null || raw === undefined ? '' : String(raw).trim()
+}
+
 function canSeeBranch(session: Session, branch?: string | null) {
-  const scope = normalizeKey(branchScope(session))
-  if (!scope || scope === 'all') return true
-  const branchKey = normalizeKey(branch)
-  if (!branchKey) return true
-  return branchKey === scope
+  const rawScope = branchScope(session)
+  if (isExplicitGlobalScope(rawScope)) return true
+  const scope = normalizeKey(rawScope)
+  // Missing/blank/malformed scope must never grant unrestricted access.
+  if (!scope) return false
+  return normalizeKey(branch) === scope
 }
 
 function branchMatchesFilter(branch?: string | null, filter?: string | null) {
@@ -201,6 +243,18 @@ function mapEventParticipant(participant: EventParticipant) {
       skfId: String(participant.skfId || ''),
       photoUrl: String(participant.photoUrl || ''),
     }),
+    // Registration metadata. Payment status is deliberately absent: paying a fee
+    // is not participation, approval or sporting achievement.
+    registrationCategories: participant.registrationCategories ?? [],
+    registrationAgeGroup: String(participant.registrationAgeGroup || ''),
+    registrationWeightCategory: String(participant.registrationWeightCategory || ''),
+    registrationWeightVerified: participant.registrationWeightVerified ?? null,
+    registrationParentConfirmed: participant.registrationParentConfirmed ?? null,
+    registrationApproved: participant.registrationApproved ?? null,
+    registrationAttendance: participant.registrationAttendance ?? null,
+    registrationWithdrawn: participant.registrationWithdrawn ?? false,
+    registrationFeeCategory: String(participant.registrationFeeCategory || ''),
+    registrationNotes: String(participant.registrationNotes || ''),
   }
 }
 
@@ -304,9 +358,20 @@ function normalizeBelt(value?: string | null) {
     }
   }
 
-  if (key === 'green') return BELT_SEQUENCE.find((belt) => belt.key === 'green-ii') || null
-  if (key === 'brown') return BELT_SEQUENCE.find((belt) => belt.key === 'brown-iii') || null
+  // Never guess between Green II/I or Brown III/II/I. Callers must surface an
+  // explicit review state until a human resolves the legacy value.
   return null
+}
+
+function normalizeBeltKey(value?: string | null) {
+  const key = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\bbelt\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return AMBIGUOUS_BELT_KEYS.has(key) ? key : ''
 }
 
 function nextBelt(value?: string | null) {
@@ -338,6 +403,55 @@ function readOverrideMap(overrides: EventFeeConfigInput['studentOverrides'] = []
   return new Map(overrides.map((override) => [normaliseSkfId(override.skfId), override]))
 }
 
+function readParticipationPrices(value: unknown): ParticipationPrices {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const source = value as Record<string, unknown>
+  const read = (key: keyof ParticipationPrices) => (
+    typeof source[key] === 'number' && Number.isFinite(source[key] as number)
+      ? normalizeAmount(source[key])
+      : undefined
+  )
+  const prices: ParticipationPrices = {}
+  if (read('kata') !== undefined) prices.kata = read('kata')
+  if (read('kumite') !== undefined) prices.kumite = read('kumite')
+  if (read('both') !== undefined) prices.both = read('both')
+  if (read('kataTeam') !== undefined) prices.kataTeam = read('kataTeam')
+  if (read('kumiteTeam') !== undefined) prices.kumiteTeam = read('kumiteTeam')
+  return prices
+}
+
+/**
+ * The actual sporting participation a registration represents.
+ *
+ * Category identities are stable (`kata-individual`, `kumite-team`, ...); a
+ * registration with no selected category returns null so the price falls
+ * through to the ordinary dimensions instead of inventing a participation.
+ */
+export function resolveParticipationKind(categories?: readonly string[] | null): ParticipationKind | null {
+  const list = Array.isArray(categories) ? categories.map((value) => String(value || '').trim().toLowerCase()) : []
+  if (list.length === 0) return null
+  const hasKata = list.some((value) => value === 'kata-individual' || value === 'kata-team')
+  const hasKumite = list.some((value) => value === 'kumite-individual' || value === 'kumite-team')
+  const hasTeam = list.some((value) => value === 'kata-team' || value === 'kumite-team')
+  if (hasKata && hasKumite) return 'both'
+  if (hasKata) return hasTeam ? 'kataTeam' : 'kata'
+  if (hasKumite) return hasTeam ? 'kumiteTeam' : 'kumite'
+  return null
+}
+
+/**
+ * The configured price for one actual participation, or null when no
+ * participation price applies (so the next dimension resolves the amount).
+ */
+export function participationPriceFor(
+  prices: ParticipationPrices | undefined,
+  kind: ParticipationKind | null
+): number | null {
+  if (!kind || !prices) return null
+  const amount = prices[kind]
+  return typeof amount === 'number' ? amount : null
+}
+
 function mapConfig(row: Record<string, unknown>, event?: EventLike | null): EventFeeConfig {
   return {
     eventId: String(row.event_id || event?.id || ''),
@@ -354,6 +468,7 @@ function mapConfig(row: Record<string, unknown>, event?: EventLike | null): Even
     branchPrices: (row.branch_prices || {}) as Record<string, number>,
     beltPrices: (row.belt_prices || {}) as Record<string, number>,
     branchBeltPrices: (row.branch_belt_prices || {}) as Record<string, number>,
+    participationPrices: readParticipationPrices(row.participation_prices),
     studentOverrides: Array.isArray(row.student_overrides) ? row.student_overrides as EventFeeConfigInput['studentOverrides'] : [],
     notes: String(row.notes || ''),
     status: (String(row.status || 'draft') as EventFeeConfig['status']),
@@ -397,6 +512,11 @@ function mergeConfig(event: EventLike, base: EventFeeConfig, partial?: Partial<E
     branchPrices: partial?.branchPrices || base.branchPrices || {},
     beltPrices: partial?.beltPrices || base.beltPrices || {},
     branchBeltPrices: partial?.branchBeltPrices || base.branchBeltPrices || {},
+    // Participation prices merge key-by-key: a partial save that provides only
+    // `kata` keeps the stored `kumite`/`both` values.
+    participationPrices: partial?.participationPrices
+      ? { ...readParticipationPrices(base.participationPrices), ...readParticipationPrices(partial.participationPrices) }
+      : readParticipationPrices(base.participationPrices),
     studentOverrides: partial?.studentOverrides || base.studentOverrides || [],
     status: partial?.status || base.status || 'draft',
   }
@@ -412,15 +532,44 @@ async function eventById(eventId: string) {
 async function existingEventFeeRows(eventId: string) {
   const { data, error } = await supabaseAdmin
     .from('fee_records')
-    .select('id, skf_id, fee_type, amount, status, receipt_id, branch_snapshot, source_id')
+    .select('id, skf_id, fee_type, amount, status, receipt_id, branch_snapshot, source_id, month, year, metadata')
     .eq('source_type', 'event')
     .eq('source_id', eventId)
   if (error) throwEventFeeDatabaseError(error)
-  return (data || []) as ExistingFeeRow[]
+  // Migration 118 preserves historical duplicate rows for evidence and marks
+  // all but one with duplicate_event_obligation. Generation must operate on the
+  // canonical row only, never on an arbitrary duplicate.
+  return ((data || []) as ExistingFeeRow[]).filter(
+    (row) => !(row.metadata && row.metadata.duplicate_event_obligation === true)
+  )
 }
 
-function calculateAmount(config: EventFeeConfig, athlete: AthleteRecord, target: ReturnType<typeof nextBelt>, override?: EventFeeConfigInput['studentOverrides'][number]) {
+/**
+ * Deterministic obligation amount for one student at one event.
+ *
+ * Precedence (documented in migration 080):
+ *   1. Individual student exception (studentOverrides)
+ *   2. Participation price for the actual registered categories
+ *   3. Branch + belt combination
+ *   4. Branch
+ *   5. Belt
+ *   6. Default amount
+ * The same function feeds preview AND generation, so a previewed obligation
+ * and a generated obligation can never disagree.
+ */
+function calculateAmount(
+  config: EventFeeConfig,
+  athlete: AthleteRecord,
+  target: ReturnType<typeof nextBelt>,
+  override?: EventFeeConfigInput['studentOverrides'][number],
+  categories?: readonly string[] | null
+) {
   if (override?.amount !== undefined) return normalizeAmount(override.amount)
+  const participation = participationPriceFor(
+    config.participationPrices,
+    resolveParticipationKind(categories)
+  )
+  if (participation !== null) return participation
   const branch = String(athlete.branchName || '').trim()
   const targetKey = target?.key || ''
   const targetLabel = target?.label || ''
@@ -510,8 +659,17 @@ function beltExamEligibilityReason(input: {
     return 'Black belt candidates are excluded from this Kyu belt examination fee.'
   }
 
+  const ambiguous = normalizeBeltKey(input.athlete.currentBelt)
+  if (ambiguous) {
+    return `Current belt "${ambiguous}" is ambiguous. Resolve it to a specific grade (for example Green II, Green I, Brown III, Brown II, or Brown I) before charging this examination.`
+  }
+
   if (!input.current || !input.target) {
     return 'Current belt needs review before this student can be charged.'
+  }
+
+  if (input.target.key === 'black') {
+    return 'Brown I promotion is handled only through the authorized Black Belt program; this Kyu examination fee does not apply.'
   }
 
   const billingStatus = normalizeKey(input.billingProfile?.billing_status || 'active')
@@ -523,7 +681,7 @@ function beltExamEligibilityReason(input: {
   }
 
   const joinDate = parseDateOnly(input.billingProfile?.billing_start_date || input.athlete.joinDate)
-  if (!joinDate) return 'Joining date is missing; six-month eligibility cannot be confirmed.'
+  if (!joinDate) return `Joining date is missing; ${BELT_EXAM_MIN_TRAINING_MONTHS}-month eligibility cannot be confirmed.`
 
   if (joinDate.getTime() > input.cutoffDate.getTime()) {
     const eligibleFrom = subtractUtcMonths(joinDate, -BELT_EXAM_MIN_TRAINING_MONTHS)
@@ -547,6 +705,28 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
   const overrideBySkfId = readOverrideMap(config.studentOverrides)
   const eventDate = parseDateOnly(config.eventDate || event.date) || new Date()
   const cutoffDate = subtractUtcMonths(eventDate, BELT_EXAM_MIN_TRAINING_MONTHS)
+  // Actual registered participation per student, from the event's registration
+  // records. A student with no registration resolves no participation price.
+  const participantCategoriesBySkfId = new Map<string, string[]>()
+  for (const participant of (event.participants || []) as EventParticipant[]) {
+    const participantSkfId = normaliseSkfId(String(participant.skfId || ''))
+    if (!participantSkfId) continue
+    participantCategoriesBySkfId.set(
+      participantSkfId,
+      Array.isArray(participant.registrationCategories) ? participant.registrationCategories : []
+    )
+  }
+
+  const withdrawnParticipantSkfIds = new Set(
+    (event.participants || [])
+      .filter((p) => {
+        const status = String((p as { registrationStatus?: string; registrationWithdrawn?: boolean }).registrationStatus || '').toLowerCase()
+        const withdrawn = (p as { registrationWithdrawn?: boolean }).registrationWithdrawn === true
+        return withdrawn || status === 'withdrawn'
+      })
+      .map((p) => normaliseSkfId(String(p.skfId || '')))
+      .filter(Boolean)
+  )
 
   const candidates = athletes
     .filter((athlete) => String(athlete.status || 'active').toLowerCase() === 'active')
@@ -554,6 +734,8 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
     .filter((athlete) => {
       const skfId = normaliseSkfId(String(athlete.skfId || ''))
       const override = overrideBySkfId.get(skfId)
+      // Withdrawn students must not receive new ordinary event charges.
+      if (withdrawnParticipantSkfIds.has(skfId) && !(override && override.included === true && override.excluded !== true)) return false
       if (override && !override.excluded) return true
       if (config.targetingMode === 'manual_selection') return false
       if (config.targetingMode === 'participants_only') return participantSkfIds.has(skfId)
@@ -578,7 +760,8 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
     const target = config.feeCategory === 'belt_exam' ? nextBelt(athlete.currentBelt) : null
     const existing = existingBySkfId.get(skfId)
     const branch = String(athlete.branchName || 'Unknown').trim()
-    const amount = calculateAmount(config, athlete, target, override)
+    const registeredCategories = participantCategoriesBySkfId.get(skfId) ?? null
+    const amount = calculateAmount(config, athlete, target, override, registeredCategories)
     const beltAllowed = !beltScopeKeys.size || (
       target && (beltScopeKeys.has(normalizeKey(target.key)) || beltScopeKeys.has(normalizeKey(target.label)))
     )
@@ -595,7 +778,11 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
           target,
         })
       : ''
-    const autoExcluded = !included && config.feeCategory === 'belt_exam' && (blackBeltCandidateSkfIds.has(skfId) || looksLikeBlackBelt(athlete.currentBelt))
+    const autoExcluded = !included && config.feeCategory === 'belt_exam' && (
+      blackBeltCandidateSkfIds.has(skfId) ||
+      looksLikeBlackBelt(athlete.currentBelt) ||
+      target?.key === 'black'
+    )
     const missingAmount = options.requireAmount !== false && config.feeCategory === 'belt_exam' && !waived && amount <= 0
     const needsReview = !included && config.feeCategory === 'belt_exam' && Boolean(eligibilityReason || missingAmount)
 
@@ -607,6 +794,8 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
       currentBeltKey: current?.key || '',
       targetBelt: target?.label || '',
       targetBeltKey: target?.key || '',
+      participationKind: resolveParticipationKind(registeredCategories),
+      participationPrice: participationPriceFor(config.participationPrices, resolveParticipationKind(registeredCategories)),
       amount,
       finalAmount: waived ? 0 : amount,
       status: excluded || autoExcluded
@@ -648,9 +837,15 @@ function aggregateRows(rows: ExistingFeeRow[]) {
     paidCount: 0,
     pendingCount: 0,
     waivedCount: 0,
+    duplicateObligationCount: 0,
+    duplicateObligationIds: [] as string[],
   }
 
   for (const row of rows) {
+    if (row.metadata && row.metadata.duplicate_event_obligation === true) {
+      summary.duplicateObligationCount += 1
+      summary.duplicateObligationIds.push(row.id)
+    }
     const amount = normalizeAmount(row.amount)
     if (row.status === 'paid') {
       summary.collected += amount
@@ -672,7 +867,16 @@ function aggregateRows(rows: ExistingFeeRow[]) {
 }
 
 export class EventFeesService {
-  static beltSequence = BELT_SEQUENCE.map((belt) => ({ key: belt.key, label: belt.label, kyu: belt.kyu }))
+  static beltSequence = BELT_SEQUENCE
+    .filter((belt) => belt.key !== 'black')
+    .map((belt) => ({ key: belt.key, label: belt.label, kyu: belt.kyu }))
+  static beltRegistry = BELT_SEQUENCE.map((belt) => ({
+    key: belt.key,
+    label: belt.label,
+    kyuOrDan: belt.kyu,
+    order: belt.order,
+    isKyuExamGrade: belt.key !== 'black',
+  }))
 
   static async list(session: Session, query: { year?: number; branch?: string } = {}) {
     requireFeeDatabase()
@@ -686,7 +890,7 @@ export class EventFeesService {
       eventIds.length
         ? supabaseAdmin
           .from('fee_records')
-          .select('id, skf_id, fee_type, amount, status, receipt_id, branch_snapshot, source_id')
+          .select('id, skf_id, fee_type, amount, status, receipt_id, branch_snapshot, source_id, month, year, metadata')
           .eq('source_type', 'event')
           .in('source_id', eventIds)
         : Promise.resolve({ data: [], error: null }),
@@ -827,6 +1031,7 @@ export class EventFeesService {
         branch_prices: config.branchPrices,
         belt_prices: config.beltPrices,
         branch_belt_prices: config.branchBeltPrices,
+        participation_prices: config.participationPrices ?? {},
         student_overrides: config.studentOverrides,
         notes: config.notes || null,
         created_by: actorName(session),
@@ -911,6 +1116,21 @@ export class EventFeesService {
     const year = yearFromDate(config.dueDate || event.date)
     const sourceKey = `event:${event.id}`
     const sourceLabel = eventFeeLabel(event, config)
+    // Once obligations exist for an event, keep their fee_type: switching the
+    // configuration category (for example event → tournament) must update the
+    // existing obligation, not create a second one under a new fee_type.
+    const existingRows = await existingEventFeeRows(event.id)
+    // One obligation per student per event. The canonical fee_type, month and
+    // year are pinned to whatever row already exists: regenerating after a
+    // due-date or category change must update that obligation, not create a
+    // second one under a new period that the same student is then billed for.
+    const existingBySkfId = new Map(
+      existingRows.map((row) => [normaliseSkfId(row.skf_id), row])
+    )
+    const canonicalFeeType =
+      existingRows.find((row) => row.status === 'paid' || row.status === 'pending_verification')?.fee_type ||
+      existingRows[0]?.fee_type ||
+      config.feeCategory
     let createdOrUpdated = 0
     let waived = 0
     let skipped = 0
@@ -922,11 +1142,16 @@ export class EventFeesService {
         continue
       }
 
-      const { data, error } = await supabaseAdmin.rpc('ensure_fee_record', {
+      const existing = existingBySkfId.get(normaliseSkfId(row.skfId))
+      const feeType = existing?.fee_type || canonicalFeeType
+      const feeMonth = existing?.month ? String(existing.month) : month
+      const feeYear = existing?.year ? Number(existing.year) : year
+
+      const { data, error } = await supabaseAdmin.rpc('ensure_event_fee_obligation', {
         p_skf_id: row.skfId,
-        p_fee_type: config.feeCategory,
-        p_month: month,
-        p_year: year,
+        p_fee_type: feeType,
+        p_month: feeMonth,
+        p_year: feeYear,
         p_amount: row.finalAmount,
         p_metadata: {
           eventId: event.id,

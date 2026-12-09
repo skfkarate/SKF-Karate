@@ -59,7 +59,9 @@ const nextConfig = {
   },
   images: {
     formats: ['image/avif', 'image/webp'],
-    minimumCacheTTL: 2678400,
+    // Consent-gated profile photos are served via /api/profile-photos/* with private no-store headers.
+    // Keep optimizer TTL minimal so withdrawn consent is not undermined by Next image cache.
+    minimumCacheTTL: 0,
     localPatterns: [
       { pathname: '**', search: '' },
       { pathname: '/api/profile-photos/**' },

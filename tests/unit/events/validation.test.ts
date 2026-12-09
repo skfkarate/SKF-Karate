@@ -93,6 +93,30 @@ describe('validateEventPayload', () => {
     ).toThrow('End date cannot be earlier than start date.')
   })
 
+  it('normalises a grading attempt promotion type when publishing results', () => {
+    const result = validateEventPayload({
+      name: 'December Grading',
+      type: 'grading',
+      date: '2026-12-20',
+      level: 'district',
+      results: [
+        {
+          athleteName: 'Asha Rao',
+          skfId: 'SKF26MP001',
+          result: 'pass',
+          beltAwarded: 'blue',
+          // The examination workspace records a single-grade promotion as
+          // `single`; published results use `normal`.
+          promotionType: 'single',
+        },
+      ],
+    })
+
+    expect(result.results[0]).toEqual(
+      expect.objectContaining({ promotionType: 'normal', doublePromotion: false })
+    )
+  })
+
   it('rejects invalid tournament result values inside event payloads', () => {
     expect(() =>
       validateEventPayload({
@@ -196,7 +220,8 @@ describe('validateAthletePayload', () => {
       dateOfBirth: '2012-05-09',
       gender: 'female',
       branchName: 'M P Sports Club',
-      currentBelt: 'brown',
+      // Ambiguous legacy belt values are rejected; use a canonical grade.
+      currentBelt: 'brown-ii',
       joinDate: '2026-01-10',
       status: 'active',
       monthlyFee: 0,

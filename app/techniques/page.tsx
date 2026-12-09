@@ -8,7 +8,7 @@ import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
 
 export const metadata: Metadata = buildSeoMetadata(
     '/techniques',
-    "SKF Karate technique library — kata, kumite, kihon, bunkai, self-defense drills by belt level. India's #1 karate association training videos and curriculum.",
+    "SKF Karate technique library — kata, kumite, kihon, bunkai and self-defence drills organised by belt level, from the SKF Wado Ryu curriculum.",
     { title: "Karate Techniques | SKF | Kata, Kumite, Kihon Training Videos | Belt Level" }
 )
 

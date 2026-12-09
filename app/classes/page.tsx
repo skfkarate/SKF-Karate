@@ -17,7 +17,7 @@ import './obsidian.css' // Import the unified Obsidian styling instead of classe
 
 export const metadata = buildSeoMetadata(
     '/classes',
-    "Find SKF Karate classes near you in Bangalore — Herohalli, Anjanagar, MPSC, Magadi Road, Sunkadakatte, and Kunigal. India's #1 karate academy for kids, adults, self-defense, and tournament training.",
+    "Find SKF Karate classes near you in Bengaluru — M P Sports Club (Mallathahalli) and Herohalli — and in Kunigal, Karnataka. Karate for kids, adults, self-defence and tournament training.",
     { title: "SKF Karate Classes | Best Karate Training Bangalore & Karnataka | Near You" }
 )
 
@@ -32,7 +32,7 @@ export default async function ClassesPage() {
     const faqJsonLd = buildFaqJsonLd([
         {
             question: "Where are SKF Karate classes located in Bangalore?",
-            answer: "SKF Karate has multiple branches across Bangalore including Herohalli, Anjanagar, M P Sports Club (Mallathahalli), Magadi Road, and Sunkadakatte. We also have our headquarters in Kunigal."
+            answer: "SKF Karate currently trains at M P Sports Club (Mallathahalli) and Herohalli in Bengaluru, and at Kunigal in Karnataka. Contact SKF to confirm current centres and batch timings."
         },
         {
             question: "Do you offer karate classes for beginners?",
@@ -44,7 +44,7 @@ export default async function ClassesPage() {
         },
         {
             question: "What types of karate training do you offer?",
-            answer: "We provide comprehensive WKF-standard training covering Kumite (sparring), Kata (forms), Kihon (basics), and self-defense for kids, adults, and professional athletes."
+            answer: "SKF training covers kumite (sparring), kata (forms), kihon (basics) and practical self-defence, for children, adults and competitors."
         }
     ])
 
@@ -93,7 +93,7 @@ export default async function ClassesPage() {
                     <span className="obs-hero__line2">DOJO</span>
                 </h1>
                 <p className="obs-hero__sub">
-                    World-class WKF karate training across Karnataka. Group classes, personal training, and elite school programs.
+                    Wado Ryu karate training across Karnataka. Group classes and school programmes.
                 </p>
 
                 {/* Hero Stats */}

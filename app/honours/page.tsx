@@ -10,6 +10,10 @@ import {
 import { resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import { getPublicSenseisLive } from '@/lib/server/repositories/senseis-live'
 import { normaliseEventTier, normaliseResult } from '@/lib/utils/points'
+import { filterPublicAchievements } from '@/lib/utils/athlete-achievements'
+import { toPublicAthleteSummary, toPublicAthleteSummaries } from '@/lib/server/athletes-public'
+import { getAthleteFallbackProfilePhoto, getLocalProfilePhotoUrl } from '@/lib/profile-photos'
+import { compareRankingEntries } from '@/lib/utils/rankings'
 import { formatLocaleDate } from '@/lib/utils/format-date'
 import JsonLdScript from '@/components/JsonLdScript'
 import { buildBreadcrumbJsonLd, buildSeoMetadata } from '@/data/constants/seo'
@@ -17,12 +21,19 @@ import './honours.css'
 
 export const metadata = buildSeoMetadata(
   '/honours',
-  "SKF Karate champions, black belt graduates, medal winners, and top performers. Celebrate Karnataka's finest karate athletes from India's #1 karate association.",
+  "SKF Karate black belt graduates, medal winners and top-ranked students, based on published association records.",
   { title: "SKF Honours | Karate Champions & Black Belts | Karnataka's Finest Athletes" }
 )
 
 function beltLabel(v: string) {
   return String(v || '').replace(/-/g, ' ').replace(/\b\w/g, m => m.toUpperCase())
+}
+
+function formatDanLabel(belt: string) {
+  const normalised = String(belt || '').replace(/-/g, ' ').trim()
+  if (!normalised) return 'Black Belt'
+  if (/^black(\s|$)/i.test(normalised)) return normalised.replace(/^black/i, 'Black')
+  return `Black Belt — ${normalised}`
 }
 
 function beltSort(belt: string): number {
@@ -70,6 +81,7 @@ type PublicAthlete = {
   currentBelt: string
   photoUrl?: string
   isPublic?: boolean
+  status?: string
   achievements?: AthleteAchievement[]
 }
 
@@ -110,7 +122,7 @@ function ProfileSvg({ size = 60 }: { size?: number }) {
 function buildTournamentAchievements(publicAthletes: PublicAthlete[]): TournamentAchievement[] {
   return publicAthletes
     .flatMap((athlete) =>
-      (athlete.achievements || [])
+      filterPublicAchievements(athlete.achievements)
         .filter((achievement) => achievement.type?.startsWith('tournament'))
         .map((achievement, index) => ({
           id: achievement.id || `${athlete.id}-${index}`,
@@ -166,7 +178,13 @@ export default async function HonoursPage() {
     getRankSnapshotsLive(),
     getPublicSenseisLive(),
   ])
-  const publicAthletes = (athletes as PublicAthlete[]).filter((athlete) => athlete.isPublic)
+  // An honours entry is public only when the athlete has opted into a public
+  // profile AND is currently an active member. A withdrawn or inactive profile
+  // is removed from the public board even though its historic sporting record
+  // remains valid.
+  const publicAthletes = (athletes as PublicAthlete[]).filter(
+    (athlete) => athlete.isPublic && athlete.status === 'active'
+  )
   const publicAthleteMap = new Map(publicAthletes.map((athlete) => [String(athlete.id), athlete]))
   const filteredSnapshots = (snapshots as RankingSnapshot[]).filter(
     (entry) => publicAthleteMap.has(String(entry.athleteId)) && Number(entry.totalPoints || 0) > 0
@@ -195,18 +213,31 @@ export default async function HonoursPage() {
       }
     })
 
-  const athleteDanHolders = publicAthletes
+  // Only the public summary is passed to the client component. Raw athlete
+  // records (parent contact, private achievements, internal notes) must never
+  // be serialised into the browser payload.
+  const athleteDanHolders = toPublicAthleteSummaries(publicAthletes)
     .filter((athlete) => athlete.currentBelt?.startsWith('black'))
     .sort((a, b) => beltSort(b.currentBelt) - beltSort(a.currentBelt))
+    .map((athlete) => ({
+      id: athlete.id,
+      skfId: athlete.skfId,
+      displayName: athlete.name,
+      danLabel: formatDanLabel(athlete.currentBelt),
+      subtitle: athlete.branchName ? `SKF ${athlete.branchName}` : '',
+      photoUrl: getLocalProfilePhotoUrl(athlete.skfId, athlete.gender) || getAthleteFallbackProfilePhoto(athlete.gender),
+      gender: athlete.gender,
+      profileHref: `/athlete/${encodeURIComponent(athlete.skfId)}`,
+    }))
 
   const danHolders = senseiDanHolders.length > 0 ? senseiDanHolders : athleteDanHolders
 
   const top3 = [...filteredSnapshots]
-    .sort((a, b) => Number(b.totalPoints || 0) - Number(a.totalPoints || 0))
+    .sort(compareRankingEntries)
     .slice(0, 3)
     .map((snapshot) => ({
       ...snapshot,
-      athlete: publicAthleteMap.get(String(snapshot.athleteId)),
+      athlete: toPublicAthleteSummary(publicAthleteMap.get(String(snapshot.athleteId)) as Record<string, unknown> | undefined),
     }))
     .filter((entry) => entry.athlete)
 

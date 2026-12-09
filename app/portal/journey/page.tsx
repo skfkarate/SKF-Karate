@@ -5,6 +5,7 @@ import type { TimelineNode } from './JourneyClient'
 import { getBelt } from '@/data/constants/belts'
 import { getAssignedPortalEvents, isAssignedToEvent } from '@/lib/utils/portal-events'
 import { normaliseSkfId } from '@/lib/utils/registration'
+import { filterPublicAchievements } from '@/lib/utils/athlete-achievements'
 
 
 function getCurrentTimeMs() {
@@ -70,7 +71,7 @@ export default async function JourneyPage() {
 
   // 2. Belt Promotions (Anchors)
   const achievements = Array.isArray(athlete.achievements)
-    ? athlete.achievements
+    ? filterPublicAchievements(athlete.achievements)
     : []
   const beltAchievements = achievements.filter((ach) =>
     ['belt-pass', 'belt-grading', 'grading-fail', 'enrollment'].includes(String(ach.type || ''))

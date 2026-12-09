@@ -26,7 +26,7 @@ export default function HomeBookTrialCTA() {
           
           <SectionReveal.Item>
             <p className="obs-subtitle" style={{ maxWidth: '600px', margin: '0 auto 2.5rem' }}>
-              Join the finest martial arts academy in Karnataka. Train under certified WKF masters, forge an unbreakable spirit, and discover your true potential.
+              Train Wado Ryu Karate-Do with SKF in Karnataka, build discipline and confidence, and discover your true potential.
             </p>
           </SectionReveal.Item>
           

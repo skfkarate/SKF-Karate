@@ -6,6 +6,7 @@ import { logger } from '@/src/server/lib/logger'
 import { timingSafeStringEqual } from '@/src/server/lib/security'
 import { withRoute } from '@/src/server/lib/route'
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 
 function assertApiKey(request: Request) {
   const expected = process.env.FEETRACK_API_KEY
@@ -16,17 +17,11 @@ function assertApiKey(request: Request) {
   }
 }
 
-function readStaff(request: Request): AuthUser {
-  const encoded = request.headers.get('x-feetrack-staff')
-  if (!encoded) throw new AuthenticationError('Staff session is required.')
-  try {
-    const json = Buffer.from(encoded, 'base64url').toString('utf8')
-    const staff = JSON.parse(json) as AuthUser
-    if (!staff.id || !staff.role) throw new Error('Invalid staff')
-    return staff
-  } catch {
-    throw new AuthenticationError('Invalid staff session.')
-  }
+async function readStaff(request: Request): Promise<AuthUser> {
+  const token = request.headers.get('x-feetrack-staff-token')
+  const staff = await resolveFeeTrackStaffToken(token)
+  if (!staff?.id || !staff.role) throw new AuthenticationError('Staff session is required.')
+  return staff
 }
 
 const createGroupSchema = z.object({
@@ -38,7 +33,7 @@ export const GET = withRoute(
   { rateLimit: { tier: 'authed' } },
   async ({ request }) => {
     assertApiKey(request)
-    readStaff(request)
+    await readStaff(request)
 
     const { data: groups, error: groupsError } = await supabaseAdmin
       .from('family_groups')
@@ -83,7 +78,7 @@ export const POST = withRoute(
   { rateLimit: { tier: 'write' } },
   async ({ request, body }) => {
     assertApiKey(request)
-    readStaff(request)
+    await readStaff(request)
 
     const parsed = createGroupSchema.parse(body)
 

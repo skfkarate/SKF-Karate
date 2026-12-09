@@ -231,7 +231,11 @@ export function calculatePointsRedemption(
 
   const normalizedRequestedPoints =
     Math.floor(Math.max(0, Number(requestedPoints) || 0) / 100) * 100
-  const normalizedAvailablePoints = Math.max(0, normalizeWholeNumber(availablePoints))
+  // Points are redeemed in 100-point blocks only. Availability must be
+  // normalized to the same step before clamping, otherwise a partial balance
+  // (e.g. 5) would produce a non-step request the checkout RPC rejects.
+  const normalizedAvailablePoints =
+    Math.floor(Math.max(0, normalizeWholeNumber(availablePoints)) / 100) * 100
   const pointsUsed = Math.min(
     normalizedRequestedPoints,
     normalizedAvailablePoints,
@@ -355,7 +359,15 @@ export function buildPreparedShopOrder(input: {
 }
 
 export function aggregateCartItems(items: RequestedShopCartItem[]): RequestedShopCartItem[] {
-  const itemsByVariantId = new Map<string, RequestedShopCartItem>()
+  // Inventory identity is (productId, variantId). Variant ids are only unique
+  // inside one product, so two different products may legitimately share a
+  // variant id. Grouping by variantId alone merged those products into one
+  // line and charged/validated stock against the wrong catalogue row.
+  //
+  // This must match the database authority (checkout_shop_order groups by
+  // productId+variantId) and the canonical request fingerprint in
+  // app/api/shop/orders/route.ts.
+  const itemsByInventoryKey = new Map<string, RequestedShopCartItem>()
 
   for (const item of items) {
     const productId = String(item?.productId || '')
@@ -366,20 +378,21 @@ export function aggregateCartItems(items: RequestedShopCartItem[]): RequestedSho
       continue
     }
 
-    const existing = itemsByVariantId.get(variantId)
+    const inventoryKey = `${productId}|${variantId}`
+    const existing = itemsByInventoryKey.get(inventoryKey)
     if (existing) {
       existing.quantity += quantity
       continue
     }
 
-    itemsByVariantId.set(variantId, {
+    itemsByInventoryKey.set(inventoryKey, {
       productId,
       variantId,
       quantity,
     })
   }
 
-  return Array.from(itemsByVariantId.values())
+  return Array.from(itemsByInventoryKey.values())
 }
 
 export function normalizeWholeNumber(value: unknown): number {

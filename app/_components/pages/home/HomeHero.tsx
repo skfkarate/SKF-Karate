@@ -63,7 +63,13 @@ export default function HomeHero() {
           <Link href="/book-trial" className="btn btn-secondary hero__btn">
             Book Free Trial
           </Link>
+          <Link href="/portal" className="btn btn-secondary hero__btn hero__btn--portal">
+            Athlete Portal
+          </Link>
         </div>
+        <p className="hero__proof hero__reveal hero__reveal--5">
+          Bengaluru &amp; Kunigal training centres · Wado Ryu Karate-Do
+        </p>
       </div>
 
       {/* Scroll hint */}

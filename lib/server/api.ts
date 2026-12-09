@@ -16,6 +16,18 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The record changed between this request's read and its write. The caller
+ * must reload and reapply the change; overwriting would discard the other
+ * administrator's edit.
+ */
+export class ConflictError extends ApiError {
+  constructor(message = 'This record was changed by someone else. Reload and retry.') {
+    super(409, message)
+    this.name = 'ConflictError'
+  }
+}
+
 export async function readJsonBody(request: Request) {
   try {
     return await request.json()

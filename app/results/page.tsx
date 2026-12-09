@@ -6,7 +6,7 @@ import '@/app/results/results.css'
 
 export const metadata = buildSeoMetadata(
     '/results',
-    "SKF Karate tournament results — medals, champions, kata and kumite performance at district, state, and national level. India's #1 karate association official records.",
+    "SKF Karate tournament results — kata and kumite performance at district, state and national level, as published by SKF.",
     { title: "SKF Karate Tournament Results | Champions & Medals | Karnataka & India" }
 )
 

@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto'
-
 import { getBelt, getBeltOrder } from '@/data/constants/belts'
 import { EVENT_TYPE_LABELS, isBeltExamType } from '@/lib/types/event'
 import {
@@ -8,6 +6,7 @@ import {
   TOURNAMENT_LEVEL_LABELS,
 } from '@/lib/types/tournament'
 import { normaliseSkfId } from '@/lib/utils/registration'
+import { isAchievementPubliclyVisible } from '@/lib/utils/athlete-achievements'
 import {
   calculateEventAchievementPoints,
   normaliseResult,
@@ -15,9 +14,10 @@ import {
 
 import {
   getAllAthletesLive,
-  updateAthleteLive,
+  updateAthleteSportingFieldsLive,
 } from '@/lib/server/repositories/athletes-live'
 import { captureRankingSnapshotLive } from '@/lib/server/repositories/ranking-snapshots'
+import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import { revalidateAthleteSitePaths } from '@/lib/server/revalidation'
 
 type EventResultRecord = {
@@ -36,19 +36,32 @@ type EventResultRecord = {
   examiner?: string
   grade?: string
   score?: number | string
+  examScore?: number | null
   daysAttended?: number
   specialAward?: string
   award?: string
+  recognitionType?: string
+  /** Approval state of a recognition nomination. Unapproved carries no merit. */
+  recognitionStatus?: string
   category?: string
   ageGroup?: string
   weightCategory?: string
+  /** Genuine bout wins credited from the official result sheet. */
   wins?: number | string | null
+  /** Total bouts contested, when the official result sheet records them. */
+  bouts?: number | string | null
+  /** Walkovers/byes inside the result; never genuine wins. */
+  walkovers?: number | string | null
+  /** Explicit contestability/judged-performance evidence from the sheet. */
+  uncontested?: boolean | string | null
+  judgedPerformance?: boolean | string | null
+  teamEvent?: boolean | string | null
   difficultyLevel?: number | string | null
   position?: number | string
   participantId?: string
 }
 
-type AthleteAchievement = {
+type AthleteAchievement = Record<string, unknown> & {
   id: string
   type: string
   date: string
@@ -60,11 +73,15 @@ type AthleteAchievement = {
   sourceParticipantId?: string
   sourceEventType?: string
   sourceEventLevel?: string
+  sourcePublicationState?: 'pending' | 'published' | 'unpublished'
   location?: string
   beltEarned?: string
   grade?: string
   examiner?: string
   result?: string
+  examScore?: number | null
+  promotionType?: string
+  recognitionType?: string
   tournamentName?: string
   tournamentLevel?: string
   eventCategory?: string
@@ -73,12 +90,19 @@ type AthleteAchievement = {
   competitionResult?: string
   position?: number | string
   difficultyLevel?: number | null
+  /** Outcome detail that makes the sporting fact addressable and auditable. */
   wins?: number
+  bouts?: number | null
+  walkovers?: number | null
+  uncontested?: boolean
+  judgedPerformance?: boolean
+  teamEvent?: boolean
+  verified?: boolean
   awardReason?: string
   awardedBy?: string
 }
 
-type AthleteRecord = {
+type AthleteRecord = Record<string, unknown> & {
   id?: string
   skfId?: string
   currentBelt?: string
@@ -172,6 +196,30 @@ function getSourceMeta(event: EventRecord, participantId?: string) {
   }
 }
 
+/**
+ * Stable sporting achievement identity.
+ *
+ * A random UUID would give every re-publication a brand-new identity, so the
+ * same tournament result would become a second achievement and a second
+ * contribution. The identity is derived from the event, the participant and
+ * the specific result, so re-publishing, republishing after withdrawal and
+ * re-syncing all converge on exactly the same row.
+ */
+function buildAchievementId(parts: {
+  eventId?: string
+  participantId?: string
+  resultKey: string
+  kind: string
+}): string {
+  return [
+    'ach',
+    slugify(parts.eventId || 'no-event'),
+    slugify(parts.participantId || 'no-participant'),
+    slugify(parts.kind),
+    slugify(parts.resultKey),
+  ].join(':')
+}
+
 function getEventResultValue(event: EventRecord, result: EventResultRecord) {
   const eventType = event.type ?? ''
   if (eventType === 'tournament') {
@@ -209,6 +257,16 @@ function getPromotionBonus(result: EventResultRecord) {
   if (promotionType === 'triple') return 120
   if (promotionType === 'double') return 60
   return 0
+}
+
+/**
+ * Exam score is optional evidence. It is stored as a first-class number so the
+ * ranking candidate can distinguish merit levels, but the legacy points
+ * formula intentionally ignores it until a scoring policy is approved.
+ */
+function getExamScore(result: EventResultRecord) {
+  const numeric = Number(result.examScore ?? result.score)
+  return Number.isFinite(numeric) ? numeric : null
 }
 
 function getPointsForEventOutcome(
@@ -254,6 +312,14 @@ function buildTournamentAchievement(event: EventRecord, tournamentResult: EventR
     tournamentResult.wins === undefined || tournamentResult.wins === null || tournamentResult.wins === ''
       ? null
       : Number(tournamentResult.wins)
+  const normalizedBouts =
+    tournamentResult.bouts === undefined || tournamentResult.bouts === null || tournamentResult.bouts === ''
+      ? null
+      : Number(tournamentResult.bouts)
+  const normalizedWalkovers =
+    tournamentResult.walkovers === undefined || tournamentResult.walkovers === null || tournamentResult.walkovers === ''
+      ? null
+      : Number(tournamentResult.walkovers)
   const normalizedDifficulty =
     tournamentResult.difficultyLevel === undefined ||
     tournamentResult.difficultyLevel === null ||
@@ -275,7 +341,12 @@ function buildTournamentAchievement(event: EventRecord, tournamentResult: EventR
     .join(' • ')
 
   return {
-    id: `ach_${randomUUID()}`,
+    id: buildAchievementId({
+      eventId: event.id,
+      participantId: tournamentResult.participantId || tournamentResult.id,
+      kind: 'tournament',
+      resultKey: `${resultValue} ${tournamentResult.category ?? ''}`,
+    }),
     type: `tournament-${resultValue}`,
     date: toIsoDate(event.date ?? ''),
     title: `${getTournamentOutcomeLabel(resultValue)} — ${event.name ?? ''}`,
@@ -298,6 +369,21 @@ function buildTournamentAchievement(event: EventRecord, tournamentResult: EventR
     position: tournamentResult.position || '',
     difficultyLevel: Number.isFinite(normalizedDifficulty) ? normalizedDifficulty : null,
     wins: (normalizedWins ?? 0),
+    // Outcome detail: genuine wins, bouts contested, walkovers and the
+    // authoritative contestability evidence. The ranking candidate reads these
+    // instead of inferring performance from a medal label.
+    bouts: normalizedBouts === null || !Number.isFinite(normalizedBouts)
+      ? null
+      : Math.max(0, Math.trunc(normalizedBouts)),
+    walkovers: normalizedWalkovers === null || !Number.isFinite(normalizedWalkovers)
+      ? null
+      : Math.max(0, Math.trunc(normalizedWalkovers)),
+    uncontested: tournamentResult.uncontested === true || tournamentResult.uncontested === 'true',
+    judgedPerformance: typeof tournamentResult.judgedPerformance === 'undefined'
+      ? undefined
+      : tournamentResult.judgedPerformance === true || tournamentResult.judgedPerformance === 'true',
+    teamEvent: tournamentResult.teamEvent === true || tournamentResult.teamEvent === 'true',
+    verified: true,
     ...getSourceMeta(
       { ...event, type: 'tournament' },
       tournamentResult.participantId || tournamentResult.id
@@ -320,7 +406,12 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
     achievements.push(
       isPass
         ? {
-            id: `ach_${randomUUID()}`,
+            id: buildAchievementId({
+              eventId: event.id,
+              participantId: result.id,
+              kind: 'belt-grading',
+              resultKey: beltAwarded,
+            }),
             type: 'belt-grading',
             date: toIsoDate(event.date ?? ''),
             title: promotionLabel !== 'Promotion'
@@ -334,10 +425,18 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
             grade: promotionLabel,
             examiner: result.examiner || '',
             result: 'pass',
+            examScore: getExamScore(result),
+            promotionType: getPromotionType(result),
+            verified: true,
             ...sourceMeta,
           }
         : {
-            id: `ach_${randomUUID()}`,
+            id: buildAchievementId({
+              eventId: event.id,
+              participantId: result.id,
+              kind: 'grading-fail',
+              resultKey: resultValue,
+            }),
             type: 'grading-fail',
             date: toIsoDate(event.date ?? ''),
             title: `Did Not Pass ${event.name ?? ''}`,
@@ -346,6 +445,9 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
             grade: 'Grading Attempt',
             examiner: result.examiner || '',
             result: 'fail',
+            examScore: getExamScore(result),
+            promotionType: getPromotionType(result),
+            verified: true,
             ...sourceMeta,
           }
     )
@@ -355,7 +457,12 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
     const promotionLabel = getPromotionLabel(result)
     const promotionBonus = getPromotionBonus(result)
     achievements.push({
-      id: `ach_${randomUUID()}`,
+      id: buildAchievementId({
+        eventId: event.id,
+        participantId: result.id,
+        kind: isPass ? 'belt-pass' : 'belt-fail',
+        resultKey: beltAwarded || resultValue,
+      }),
       type: resultValue === 'pass' ? 'belt-pass' : 'belt-fail',
       date: toIsoDate(event.date ?? ''),
       title:
@@ -375,6 +482,9 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
       examiner: result.examiner || '',
       grade: result.grade || '',
       result: resultValue,
+      examScore: getExamScore(result),
+      promotionType: getPromotionType(result),
+      verified: true,
       ...sourceMeta,
     })
   } else {
@@ -389,7 +499,12 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
             : `${formatEventTypeLabel(typePrefix)} Update — ${event.name}`
 
     achievements.push({
-      id: `ach_${randomUUID()}`,
+      id: buildAchievementId({
+        eventId: event.id,
+        participantId: result.id,
+        kind: typePrefix,
+        resultKey: resultValue,
+      }),
       type: `${typePrefix}-${resultValue}`,
       date: toIsoDate(event.date ?? ''),
       title: outcomeTitle,
@@ -401,23 +516,49 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
         .join(' • '),
       pointsAwarded,
       result: resultValue,
+      verified: true,
       ...sourceMeta,
     })
   }
 
   const specialAward = result.specialAward || result.award
 
+  // Recognition status is first-class: an award that has not been approved is
+  // recorded for history but carries no sporting merit. Approval must be
+  // explicit — an absent status means "not reviewed", not "approved". The old
+  // default silently granted 150 exceptional-merit points to any award typed
+  // into a result form.
+  const recognitionStatus = String(result.recognitionStatus || '').trim().toLowerCase()
+  const recognitionApproved = recognitionStatus === 'approved'
+
   if (specialAward) {
+    const recognitionKind = String(result.recognitionType || 'outstanding-performance')
+    // Only an approved outstanding-performance recognition is exceptional
+    // sporting merit; technical and sportsmanship awards stay visible but are
+    // never treated as exceptional performance.
+    const isOutstanding = recognitionKind === 'outstanding-performance'
+      || recognitionKind === 'outstanding'
+    const meritsOutstanding = recognitionApproved && isOutstanding
+
     achievements.push({
-      id: `ach_${randomUUID()}`,
+      id: buildAchievementId({
+        eventId: event.id,
+        participantId: result.id,
+        kind: 'special-award',
+        resultKey: recognitionKind,
+      }),
       type: 'special-award',
       date: toIsoDate(event.date ?? ''),
       title: `${specialAward} — ${event.name ?? ''}`,
       description: result.notes || `${formatEventTypeLabel(event.type ?? '')} recognition`,
-      pointsAwarded: 150,
+      pointsAwarded: meritsOutstanding ? 150 : 0,
       awardReason: specialAward,
+      recognitionType: recognitionKind,
+      recognitionStatus: recognitionApproved ? 'approved' : (recognitionStatus || 'pending'),
+      recognisedAsExceptional: meritsOutstanding,
       awardedBy: result.examiner || event.hostingBranch || 'SKF Karate',
       result: resultValue,
+      verified: true,
       ...sourceMeta,
     })
   }
@@ -426,9 +567,14 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
 }
 
 function deriveCurrentBelt(athlete: AthleteRecord, achievements: AthleteAchievement[]) {
+  // A pending or withdrawn event promotion must not change the athlete's
+  // public belt before the event is published. Legacy achievements (which have
+  // no publication state) continue to count.
   const latestBeltAchievement = sortByDateDesc(
     achievements.filter((achievement) =>
-      (achievement.type === 'belt-grading' || achievement.type === 'belt-pass') && achievement.beltEarned
+      isAchievementPubliclyVisible(achievement) &&
+      (achievement.type === 'belt-grading' || achievement.type === 'belt-pass') &&
+      achievement.beltEarned
     )
   ).sort((a, b) => {
     const beltDiff = getBeltOrder(b.beltEarned || '') - getBeltOrder(a.beltEarned || '')
@@ -444,7 +590,8 @@ async function syncAchievementsForSource(
   buildArtifacts: (
     athletesById: Map<string, AthleteRecord>,
     athletesBySkfId: Map<string, AthleteRecord>
-  ) => Map<string, AthleteAchievement[]>
+  ) => Map<string, AthleteAchievement[]>,
+  publicationState: 'pending' | 'published' = 'pending'
 ) {
   const athletes = (await getAllAthletesLive()) as unknown as AthleteRecord[]
   const athletesById = new Map<string, AthleteRecord>()
@@ -459,6 +606,19 @@ async function syncAchievementsForSource(
   }
 
   const nextAchievementsByAthlete = buildArtifacts(athletesById, athletesBySkfId)
+  // Achievements copied from an event are hidden from public routes until the
+  // event itself is published. This closes the window where a failed publish
+  // exposes results through rankings or athlete profiles.
+  for (const [athleteId, achievements] of nextAchievementsByAthlete) {
+    nextAchievementsByAthlete.set(
+      athleteId,
+      achievements.map((achievement) => ({
+        ...achievement,
+        sourceEventId: achievement.sourceEventId || sourceEventId,
+        sourcePublicationState: publicationState,
+      }))
+    )
+  }
   const athleteIdsWithExistingSourceData = athletes
     .filter((athlete) =>
       Array.isArray(athlete.achievements) &&
@@ -473,42 +633,79 @@ async function syncAchievementsForSource(
 
   const updatedSkfIds: string[] = []
 
-  for (const athleteId of affectedAthleteIds) {
+  if (!isSupabaseReady()) {
+    // Non-atomic fallback used when the Supabase publication RPCs are not
+    // configured (local/file mode). Persist the staged `pending` projection so
+    // publish/unpublish/clear can later flip or remove it. When Supabase is
+    // ready we deliberately never write here: the atomic publication statement
+    // applies the artifacts below in one transaction, so a crash can never
+    // expose an event without its athlete outcomes (C2).
+    for (const athleteId of affectedAthleteIds) {
+      const athlete = athletesById.get(athleteId)
+      if (!athlete?.id) continue
+
+      const nextAchievements = nextAchievementsByAthlete.get(athleteId) || []
+      const preservedAchievements = Array.isArray(athlete.achievements)
+        ? athlete.achievements.filter((achievement) => achievement.sourceEventId !== sourceEventId)
+        : []
+      const mergedAchievements = sortByDateDesc([...nextAchievements, ...preservedAchievements])
+      const currentBelt = deriveCurrentBelt(athlete, mergedAchievements)
+
+      const existingSerialized = JSON.stringify(sortByDateDesc(Array.isArray(athlete.achievements) ? athlete.achievements : []))
+      const mergedSerialized = JSON.stringify(mergedAchievements)
+
+      if (existingSerialized === mergedSerialized && currentBelt === athlete.currentBelt) {
+        continue
+      }
+
+      await updateAthleteSportingFieldsLive(athlete.id, {
+        achievements: mergedAchievements,
+        currentBelt,
+      })
+
+      if (athlete.skfId) {
+        updatedSkfIds.push(athlete.skfId)
+      }
+    }
+
+    for (const skfId of updatedSkfIds) {
+      revalidateAthleteSitePaths(skfId)
+    }
+  }
+
+  // Publication artifacts are the projections the atomic statement writes.
+  // They are published by definition, so the derived belt is computed from
+  // the published copy: a staged `pending` promotion never leaks early, but
+  // an approved promotion is not lost at publication either.
+  const artifacts = [...nextAchievementsByAthlete.entries()].map(([athleteId, achievements]) => {
     const athlete = athletesById.get(athleteId)
-    if (!athlete) continue
-
-    const preservedAchievements = Array.isArray(athlete.achievements)
-      ? athlete.achievements.filter((achievement) => achievement.sourceEventId !== sourceEventId)
+    const preservedAchievements = Array.isArray(athlete?.achievements)
+      ? (athlete!.achievements as AthleteAchievement[]).filter((achievement) => achievement.sourceEventId !== sourceEventId)
       : []
-    const nextAchievements = nextAchievementsByAthlete.get(athleteId) || []
-    const mergedAchievements = sortByDateDesc([...nextAchievements, ...preservedAchievements])
-    const currentBelt = deriveCurrentBelt(athlete, mergedAchievements)
-
-    const existingSerialized = JSON.stringify(sortByDateDesc(Array.isArray(athlete.achievements) ? athlete.achievements : []))
-    const mergedSerialized = JSON.stringify(mergedAchievements)
-
-    if (existingSerialized === mergedSerialized && currentBelt === athlete.currentBelt) {
-      continue
+    const publishedAchievements = achievements.map((achievement) => ({
+      ...achievement,
+      sourcePublicationState: 'published' as const,
+    }))
+    const publishedMergedForBelt = sortByDateDesc([...publishedAchievements, ...preservedAchievements])
+    return {
+      athleteId,
+      skfId: String(athlete?.skfId ?? ''),
+      athleteName: athlete ? [athlete.firstName, athlete.lastName].filter(Boolean).join(' ').trim() : '',
+      branchName: String(athlete?.branchName ?? ''),
+      achievements: publishedAchievements,
+      // Belt derived from the published projection (this event published + all
+      // other already-persisted achievements), never from unpublished staging.
+      currentBelt: deriveCurrentBelt(athlete!, publishedMergedForBelt),
     }
-
-    if (!athlete.id) continue
-
-    await updateAthleteLive(athlete.id, {
-      achievements: mergedAchievements,
-      currentBelt,
-    })
-
-    if (athlete.skfId) {
-      updatedSkfIds.push(athlete.skfId)
-    }
-  }
-
-  for (const skfId of updatedSkfIds) {
-    revalidateAthleteSitePaths(skfId)
-  }
+  })
 
   return {
     updatedAthletes: updatedSkfIds.length,
+    staged: !isSupabaseReady(),
+    // The exact athlete outcomes that must become visible with the event. The
+    // atomic publication RPC applies these in the same statement that exposes
+    // the event, so a crash can never leave one without the other.
+    artifacts,
   }
 }
 
@@ -535,9 +732,110 @@ export async function clearSyncedEventArtifactsFromAthletes(sourceEventId: strin
     sourceType: 'event',
     sourceId: sourceEventId,
   })
-  const summary = await syncAchievementsForSource(sourceEventId, () => new Map())
+  let summary: { updatedAthletes: number } = { updatedAthletes: 0 }
+  if (isSupabaseReady()) {
+    const { data, error } = await supabaseAdmin.rpc('clear_event_achievements', { p_event_id: sourceEventId })
+    if (!error) {
+      const updated = Number(data ?? 0)
+      summary = { updatedAthletes: Number.isFinite(updated) ? updated : 0 }
+    } else {
+      const code = String((error as { code?: unknown })?.code || '')
+      if (code === '42883' || code === 'PGRST202' || code === '42P01' || code === 'PGRST205') {
+        throw new Error(`clear_event_achievements_rpc_missing:${code}`)
+      }
+      throw error
+    }
+  } else {
+    summary = await syncAchievementsForSource(sourceEventId, () => new Map())
+  }
   await captureRankingSnapshotLive({
     reason: 'event_results_cleared',
+    sourceType: 'event',
+    sourceId: sourceEventId,
+  })
+  return summary
+}
+
+/**
+ * Flip every achievement copied from an event to the requested publication
+ * state. This is idempotent and never changes achievement identity or points.
+ * Publishing only after the event row is exposed keeps a partial sync safe:
+ * unfinished achievements stay hidden (`pending`) instead of leaking.
+ */
+async function setSyncedEventArtifactsPublicationState(
+  sourceEventId: string,
+  state: 'pending' | 'published' | 'unpublished'
+) {
+  // Source-scoped SQL is required (no read-modify-write over whole athlete rows).
+  if (isSupabaseReady()) {
+    const { data, error } = await supabaseAdmin.rpc('set_event_achievements_publication_state', {
+      p_event_id: sourceEventId,
+      p_state: state,
+    })
+    if (!error) {
+      const updated = Number(data ?? 0)
+      return { updatedAthletes: Number.isFinite(updated) ? updated : 0 }
+    }
+    const code = String((error as { code?: unknown })?.code || '')
+    if (code === '42883' || code === 'PGRST202' || code === '42P01' || code === 'PGRST205') {
+      throw new Error(`publication_state_rpc_missing:${code}`)
+    }
+    throw error
+  }
+
+  const athletes = (await getAllAthletesLive()) as unknown as AthleteRecord[]
+  const updatedSkfIds: string[] = []
+
+  for (const athlete of athletes) {
+    if (!athlete.id || !Array.isArray(athlete.achievements)) continue
+
+    let changed = false
+    const achievements = athlete.achievements.map((achievement) => {
+      if (String(achievement.sourceEventId || '') !== sourceEventId) return achievement
+      if (achievement.sourcePublicationState === state) return achievement
+      changed = true
+      return { ...achievement, sourcePublicationState: state }
+    })
+
+    if (!changed) continue
+
+    const currentBelt = deriveCurrentBelt(athlete, achievements)
+
+    await updateAthleteSportingFieldsLive(athlete.id, { achievements, currentBelt })
+    if (athlete.skfId) updatedSkfIds.push(athlete.skfId)
+  }
+
+  for (const skfId of updatedSkfIds) {
+    revalidateAthleteSitePaths(skfId)
+  }
+
+  return { updatedAthletes: updatedSkfIds.length }
+}
+
+export async function publishSyncedEventArtifacts(sourceEventId: string) {
+  await captureRankingSnapshotLive({
+    reason: 'before_event_artifacts_published',
+    sourceType: 'event',
+    sourceId: sourceEventId,
+  })
+  const summary = await setSyncedEventArtifactsPublicationState(sourceEventId, 'published')
+  await captureRankingSnapshotLive({
+    reason: 'event_artifacts_published',
+    sourceType: 'event',
+    sourceId: sourceEventId,
+  })
+  return summary
+}
+
+export async function unpublishSyncedEventArtifacts(sourceEventId: string) {
+  await captureRankingSnapshotLive({
+    reason: 'before_event_artifacts_unpublished',
+    sourceType: 'event',
+    sourceId: sourceEventId,
+  })
+  const summary = await setSyncedEventArtifactsPublicationState(sourceEventId, 'unpublished')
+  await captureRankingSnapshotLive({
+    reason: 'event_artifacts_unpublished',
     sourceType: 'event',
     sourceId: sourceEventId,
   })
@@ -600,15 +898,22 @@ export async function syncTournamentResultsToAthletes(tournament: EventRecord) {
       const specialAward = entry.specialAward || entry.award
       if (specialAward) {
         bucket.push({
-          id: `ach_${randomUUID()}`,
+          id: buildAchievementId({
+            eventId: tournament.id,
+            participantId: entry.participantId || entry.id,
+            kind: 'special-award',
+            resultKey: entry.recognitionType || 'outstanding-performance',
+          }),
           type: 'special-award',
           date: toIsoDate(tournament.date ?? ''),
           title: `${specialAward} — ${tournament.name}`,
           description: entry.notes || `${formatTournamentLevel(tournament.level || '')} tournament recognition`,
           pointsAwarded: 150,
           awardReason: specialAward,
+          recognitionType: entry.recognitionType || 'outstanding-performance',
           awardedBy: tournament.hostingBranch || 'SKF Karate',
           result: normaliseResult(entry.medal || entry.result || 'participation'),
+          verified: true,
           ...getSourceMeta(
             { ...tournament, type: 'tournament' },
             entry.participantId || entry.id

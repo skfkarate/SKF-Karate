@@ -78,7 +78,7 @@ export default function ProductDetailPage() {
     const athleteBeltIndex = BELT_HIERARCHY.indexOf(athleteBelt as (typeof BELT_HIERARCHY)[number])
     const isBeltLocked = product.requires_belt && athleteBeltIndex < reqBeltIndex
 
-    const existingCartItem = cart.find(item => item.variantId === selectedVariant)
+    const existingCartItem = cart.find(item => item.productId === product.id && item.variantId === selectedVariant)
     const maxPurchasableQuantity = Math.max(0, (activeVariantObj?.stock || 0) - (existingCartItem?.quantity || 0))
     const maxSelectableQuantity = Math.max(1, maxPurchasableQuantity || 1)
     const selectedQuantity = Math.min(quantity, maxSelectableQuantity)

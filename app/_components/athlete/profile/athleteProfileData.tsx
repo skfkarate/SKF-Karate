@@ -9,6 +9,11 @@ import {
   TOURNAMENT_LEVEL_LABELS,
 } from '@/lib/types/tournament'
 import { calculateResultPoints } from '@/lib/utils/points'
+import {
+  buildPublicAchievementDescription,
+  filterPublicAchievements,
+  publicBeltExaminationOutcome,
+} from '@/lib/utils/athlete-achievements'
 import { normaliseSkfId } from '@/lib/utils/registration'
 import { formatLocaleDate } from '@/lib/utils/format-date'
 import {
@@ -25,6 +30,7 @@ type AthleteAchievement = {
   wins?: number | string
   date?: string
   sourceEventLevel?: string
+  sourcePublicationState?: string
   tournamentLevel?: string
   difficultyLevel?: number | string | null
   tournamentName?: string
@@ -96,7 +102,8 @@ type CompetitionEntry = {
   ageGroup: string
   weightCategory: string
   rank: number | '*'
-  wins: number
+  wins: number | null
+  winsKnown: boolean
   points: number
   actual: number
   medal: string
@@ -116,7 +123,7 @@ type CompetitionCategory = {
   categoryKey: string
   isPrimary: boolean
   rank: number | null
-  points: number
+  points: number | null
   honours: CompetitionHonour[]
   results: Array<{
     date: string
@@ -124,7 +131,8 @@ type CompetitionCategory = {
     type: string
     category: string
     rank: number | '*'
-    wins: number
+    wins: number | null
+    winsKnown: boolean
     points: number
     actual: number
   }>
@@ -252,11 +260,15 @@ function getMedalRank(result: string): number | '*' {
   return '*'
 }
 
-function getFallbackWinCount(result: string) {
-  if (result === 'gold') return 3
-  if (result === 'silver') return 2
-  if (result === 'bronze') return 1
-  return 0
+function hasKnownWinCount(value: unknown) {
+  return value !== undefined && value !== null && value !== ''
+}
+
+function getVerifiedWinCount(value: unknown) {
+  if (!hasKnownWinCount(value)) return null
+  const numeric = Math.trunc(Number(value))
+  if (!Number.isFinite(numeric) || numeric < 0) return 0
+  return numeric
 }
 
 function stripTournamentPrefix(title: string) {
@@ -272,16 +284,15 @@ function buildCompetitionEntries(athlete: AthleteProfileSource): CompetitionEntr
         achievement.result ||
         (achievement.type ?? '').replace('tournament-', '')
       ).toLowerCase()
-      const wins =
-        achievement.wins === 0 || achievement.wins
-          ? Number(achievement.wins)
-          : getFallbackWinCount(result)
+      const verifiedWins = getVerifiedWinCount(achievement.wins)
+      const winsKnown = verifiedWins !== null
+      const wins = verifiedWins
       const pointInfo = calculateResultPoints({
         date: achievement.date,
         level: achievement.sourceEventLevel || achievement.tournamentLevel,
         result,
         difficultyLevel: achievement.difficultyLevel == null ? null : Number(achievement.difficultyLevel),
-        wins,
+        wins: verifiedWins ?? 0,
       })
 
       return {
@@ -295,6 +306,7 @@ function buildCompetitionEntries(athlete: AthleteProfileSource): CompetitionEntr
         weightCategory: achievement.weightCategory || '',
         rank: getMedalRank(result),
         wins,
+        winsKnown,
         points: pointInfo.activePoints,
         actual: pointInfo.activePoints,
         medal: result,
@@ -363,7 +375,12 @@ function buildCompetitionCategories(
       categoryKey,
       isPrimary: false,
       rank: null,
-      points: Number(entries.reduce((sum, entry) => sum + Number(entry.actual || 0), 0).toFixed(2)),
+      // Category ranking points are only credible when they come from the
+      // authoritative ranking engine. Locally summing event points can
+      // contradict that engine (age-out, exclusions, policy changes), so the
+      // display value stays unavailable rather than showing an unsupported
+      // substitute. Result-level event points remain visible below.
+      points: null as number | null,
       honours: [...honoursByLevel.values()],
       results: entries.map((entry) => ({
         date: formatShortDate(entry.date),
@@ -372,22 +389,27 @@ function buildCompetitionCategories(
         category: entry.category,
         rank: entry.rank,
         wins: entry.wins,
+        winsKnown: entry.winsKnown,
         points: Number(entry.points.toFixed(2)),
         actual: entry.actual,
       })),
     }
   })
 
+  const rankTotalPoints =
+    rankInfo && Object.prototype.hasOwnProperty.call(rankInfo, 'totalPoints')
+      ? Number(rankInfo.totalPoints ?? 0)
+      : null
   const primaryCategoryName = getPrimaryCategoryName(rankInfo, competitionEntries)
   const primaryCategory =
     categories.find((category) => category.name === primaryCategoryName) ||
-    categories.sort((a, b) => Number(b.points || 0) - Number(a.points || 0))[0] ||
+    [...categories].sort((a, b) => b.results.length - a.results.length)[0] ||
     {
       name: primaryCategoryName,
       categoryKey: 'general',
       isPrimary: true,
       rank: null,
-      points: Number(rankInfo?.totalPoints ?? athlete.pointsBalance ?? 0),
+      points: Number.isFinite(rankTotalPoints) ? rankTotalPoints : null,
       honours: [],
       results: [],
     }
@@ -396,12 +418,12 @@ function buildCompetitionCategories(
     ...primaryCategory,
     isPrimary: true,
     rank: rankInfo?.overallRank || primaryCategory.rank || null,
-    points: Number(rankInfo?.totalPoints ?? primaryCategory.points ?? athlete.pointsBalance ?? 0),
+    points: Number.isFinite(rankTotalPoints) ? rankTotalPoints : null,
   }
 
   const secondaryCategories = categories
     .filter((category) => category.categoryKey !== normalizedPrimary.categoryKey)
-    .sort((a, b) => Number(b.points || 0) - Number(a.points || 0))
+    .sort((a, b) => b.results.length - a.results.length)
 
   return [normalizedPrimary, ...secondaryCategories]
 }
@@ -452,11 +474,12 @@ function buildBeltExaminations(athlete: AthleteProfileSource) {
           : achievement.type === 'grading-fail'
             ? 'Grading Attempt'
             : 'Promotion'),
-      examiner: achievement.examiner || achievement.awardedBy || 'SKF Examination Panel',
-      result:
-        achievement.type === 'grading-fail' || achievement.type === 'belt-fail'
-          ? 'Fail'
-          : 'Pass',
+      // Only a recorded examiner name is shown. No panel name is invented when
+      // the record does not carry one.
+      examiner: achievement.examiner || achievement.awardedBy || '',
+      // Pass / Not Promoted / Pending / Withheld / Recorded — a failed attempt is
+      // preserved as such rather than being hidden or collapsed.
+      result: publicBeltExaminationOutcome(achievement),
       dojo: achievement.location || athlete.branchName || 'SKF Karate',
     }))
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
@@ -494,7 +517,8 @@ function buildSpecialEvents(athlete: AthleteProfileSource) {
       title: achievement.title,
       type: getSpecialEventType(achievement),
       location: achievement.location || athlete.branchName || 'SKF Karate',
-      description: achievement.description || achievement.awardReason || '',
+      // Arbitrary stored free-text is never forwarded to a public page.
+      description: buildPublicAchievementDescription(achievement),
     }))
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
 }
@@ -525,34 +549,28 @@ export function buildAthleteProfileData(
   allEvents: AthleteEventSource[] = [],
   branchCoachMap: Record<string, string> = {}
 ) {
+  athlete = {
+    ...athlete,
+    achievements: filterPublicAchievements(athlete.achievements),
+  }
   const categories = buildCompetitionCategories(athlete, rankInfo)
   const totals = buildTotals(categories)
   const primaryCategory = categories[0]
-  const activePoints = Number(rankInfo?.totalPoints ?? primaryCategory?.points ?? athlete.pointsBalance ?? 0)
+  const rankTotalPoints =
+    rankInfo && Object.prototype.hasOwnProperty.call(rankInfo, 'totalPoints')
+      ? Number(rankInfo.totalPoints ?? 0)
+      : null
+  const activePoints = Number.isFinite(rankTotalPoints) ? rankTotalPoints : null
   const lifetimePoints = Number(
     (athlete.achievements || []).reduce((sum, achievement) => (
       sum + Number(achievement.pointsAwarded || 0)
     ), 0)
   )
-  const competitionResults = categories.flatMap((category) => category.results || [])
-  const totalWins = competitionResults.reduce(
-    (sum, result) => sum + Number(result.wins || 0),
-    0
-  )
-  const totalBouts = competitionResults.reduce((sum, result) => {
-    const wins = Number(result.wins || 0)
-    const rank = typeof result.rank === 'number' ? result.rank : 0
-
-    if (rank === 1) return sum + Math.max(wins, 3)
-    if (rank === 2) return sum + Math.max(wins, 2)
-    if (rank === 3) return sum + Math.max(wins, 1)
-    if (rank > 3) return sum + Math.max(wins, 1)
-
-    return sum + Math.max(wins, 1)
-  }, 0)
-  const winRate = totalBouts > 0
-    ? `${Math.round((totalWins / totalBouts) * 100)}%`
-    : '0%'
+  // Number of verified wins is recorded per result. Total bouts contested is
+  // NOT recorded anywhere in the current data model, so a win rate denominator
+  // cannot be established. Never infer bouts from medal placement.
+  const totalBouts: number | null = null
+  const winRate = '—'
   const branchRecord = findClassBranchByName(getAllCities(), athlete.branchName)
   const fallbackPhoto = athlete.gender?.toLowerCase() === 'female'
     ? '/no-profile/no profile female.png'
@@ -574,7 +592,9 @@ export function buildAthleteProfileData(
       id: athlete.skfId ?? '',
       age: calculateAge(athlete.dateOfBirth ?? ''),
       totalBouts,
+      totalBoutsKnown: false,
       winRate,
+      winRateKnown: false,
       branchName: athlete.branchName,
       currentBelt: formatBeltLabel(athlete.currentBelt ?? ''),
       status: formatTitleCase(athlete.status || 'active'),
@@ -621,7 +641,9 @@ export function buildRestoredAthleteProfileData(
       totalBouts: profile.athlete.totalBouts,
       winRate: profile.athlete.winRate,
       branchName: profile.athlete.branchName,
-      branchSlug: slugify(profile.athlete.branchName ?? '') || 'mp-sports-club',
+      // No default branch. An unresolved branch resolves to an empty slug,
+      // never to another centre's identity.
+      branchSlug: slugify(profile.athlete.branchName ?? ''),
       branchHref: profile.athlete.branchHref,
       publicProfileHref: athlete?.skfId ? `/athlete/${athlete.skfId}` : '',
       currentBelt: profile.athlete.currentBelt,

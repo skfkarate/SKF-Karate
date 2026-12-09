@@ -2,17 +2,27 @@ import type { Session } from 'next-auth'
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { ZodError } from 'zod'
 
-import { ApiError } from '@/lib/server/api'
+import { ApiError, ConflictError } from '@/lib/server/api'
 import {
   getPendingWebsiteSheetNotifications,
   markWebsiteSheetNotificationContacted,
 } from '@/lib/server/sheets'
 import { SHOP_PRODUCTS_CACHE_TAG } from '@/lib/shop/cache'
 import { authorizeStaffCredentials, type AuthUser } from '@/lib/server/auth/staff'
+import { issueFeeTrackStaffToken, isFeeTrackTokenSigningConfigured, resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { getWebsiteAnalyticsSummary } from '@/lib/server/site-analytics'
 import type { TournamentRecord } from '@/data/types'
 
 import { getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
+import {
+  authorizedBranches,
+  getStudentDocuments,
+  getStudentFinance,
+  getStudentProfile,
+  getStudentSporting,
+  searchStudents,
+  updateStudentProfile as updateStudentProfileAuthoritative,
+} from '@/lib/server/services/student-admin.service'
 import {
   createEventRecordLive,
   deleteEventRecordLive,
@@ -45,18 +55,50 @@ import {
 import {
   getAllShopOrders,
   getProducts,
+  getShopOrderById,
   updateShopOrderStatus,
   upsertProduct,
   type SaveShopProductInput,
 } from '@/lib/server/repositories/shop'
+import { cancelShopOrder } from '@/lib/server/repositories/shop-redemption-atomic'
+import {
+  createRecognitionNomination,
+  listRecognitionNominations,
+  reviewRecognitionNomination,
+} from '@/lib/server/repositories/recognition-reviews'
+import {
+  applyGradingPromotionsForEvent,
+  approveGradingPromotion,
+  buildAttemptKey,
+  listGradingAttempts,
+  readAssessmentRevision,
+  readPromotionApproval,
+  readQualification,
+  recordGradingAttempt,
+  summariseAttempts,
+} from '@/lib/server/repositories/grading-attempts'
+import { getActiveStaffById } from '@/lib/server/auth/staff'
+import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import {
   clearSyncedEventArtifactsFromAthletes,
   syncStandaloneEventResultsToAthletes,
   syncTournamentResultsToAthletes,
+  unpublishSyncedEventArtifacts,
 } from '@/lib/server/event-athlete-sync'
 import {
+  abortPublication,
+  beginPublication,
+  sweepStalePublications,
+  bindPublicationSignature,
+  completePublication,
+  getQualificationRecoveryQueue,
+  publishEventResultsAtomically,
+  publicationIdempotencyKey,
+  publicationResultsSignature,
+  setPublicationQualificationApplyState,
+} from '@/lib/server/repositories/publication-transactions'
+import {
   assignEventCertificateNumbers,
-  listEventCertificates,
   prepareEventCertificates,
   publishEventCertificates,
   type CertificateNumberAssignment,
@@ -127,7 +169,7 @@ const MAX_INTEGRATION_BODY_BYTES = 1024 * 1024
 
 type ActionBody = Record<string, unknown> & {
   action?: string
-  staff?: AuthUser
+  staffToken?: string
 }
 
 type FeeTrackSession = Session & {
@@ -160,6 +202,7 @@ type FeeTrackAthlete = {
   skfId?: string | null
   firstName?: string | null
   lastName?: string | null
+  dateOfBirth?: string | null
   branchName?: string | null
   currentBelt?: string | null
   gender?: string | null
@@ -175,6 +218,21 @@ type FeeTrackEventParticipant = {
   branchName?: string | null
   belt?: string | null
   photoUrl?: string | null
+
+  registrationCategories?: string[]
+  registrationAgeGroup?: string
+  registrationAgeAtEvent?: number | null
+  registrationWeightCategory?: string
+  /** Legacy keys written by an earlier build; read for compatibility only. */
+  ageGroup?: string
+  weightCategory?: string
+  registrationWeightVerified?: boolean | null
+  registrationParentConfirmed?: boolean | null
+  registrationApproved?: boolean | null
+  registrationAttendance?: 'present' | 'absent' | null
+  registrationWithdrawn?: boolean
+  registrationFeeCategory?: string
+  registrationNotes?: string
 }
 
 type FeeTrackEventResult = Record<string, unknown> & {
@@ -205,6 +263,7 @@ type FeeTrackEventResult = Record<string, unknown> & {
   specialAward?: string
   award?: string
   awardRank?: number | string
+  recognitionType?: string
   notes?: string
 }
 
@@ -236,6 +295,19 @@ type FeeTrackEvent = Record<string, unknown> & {
   winners?: FeeTrackEventResult[]
   resultsAppliedAt?: string
 }
+
+/**
+ * Server-side self-approval policy for recognition nominations.
+ *
+ * A staff member may not approve a nomination they created themselves. Only an
+ * explicitly configured server-side policy can allow an administrator to do so
+ * — a flag in the request body never can, because the body is supplied by the
+ * very party being authorized.
+ */
+const RECOGNITION_SELF_APPROVAL_POLICY: 'never' | 'admin' =
+  String(process.env.RECOGNITION_SELF_APPROVAL_POLICY || '').trim().toLowerCase() === 'admin'
+    ? 'admin'
+    : 'never'
 
 function json(data: unknown, status = 200, headers: HeadersInit = {}) {
   const responseHeaders = new Headers(headers)
@@ -325,21 +397,26 @@ function sessionFromStaff(staff: AuthUser): FeeTrackSession {
       id: staff.id,
       name: staff.name || staff.id,
       role: staff.role,
-      branchScope: staff.branchScope || 'all',
+      // Preserve explicit scope only; missing/blank scope must not become global.
+      branchScope: staff.branchScope ?? '',
     },
   } as FeeTrackSession
 }
 
-function assertStaff(body: ActionBody) {
-  if (!body.staff?.id || !body.staff.role) {
+async function assertStaff(body: ActionBody) {
+  // Identity MUST come from the backend-signed token. The API key only proves
+  // the request came from FeeTrack; it is never a role grant. Role, branch and
+  // active status are reloaded from the staff account on every request.
+  const staff = await resolveFeeTrackStaffToken(body.staffToken)
+  if (!staff?.id || !staff.role) {
     throw new AuthenticationError('FeeTrack staff session is required.')
   }
 
-  if (!FEE_TRACK_ROLES.has(body.staff.role)) {
+  if (!FEE_TRACK_ROLES.has(staff.role)) {
     throw new AuthorizationError('This staff account cannot access FeeTrack.')
   }
 
-  return sessionFromStaff(body.staff)
+  return sessionFromStaff(staff)
 }
 
 function normalizeKey(value: unknown) {
@@ -393,15 +470,24 @@ function assertEventWrite(session: FeeTrackSession) {
   }
 }
 
+function isExplicitGlobalScope(value: unknown) {
+  const key = normalizeKey(value)
+  return key === 'all' || key === 'global' || key === 'both'
+}
+
 function sessionBranchScope(session: FeeTrackSession) {
-  return String(session.user.branchScope || 'all').trim()
+  const raw = (session.user as { branchScope?: string } | undefined)?.branchScope
+  return raw === null || raw === undefined ? '' : String(raw).trim()
 }
 
 function canAccessBranch(session: FeeTrackSession, branch?: string | null) {
-  const scope = normalizeKey(sessionBranchScope(session))
-  if (!scope || scope === 'all') return true
+  const rawScope = sessionBranchScope(session)
+  if (isExplicitGlobalScope(rawScope)) return true
+  const scope = normalizeKey(rawScope)
+  // Missing/blank/malformed scope must not grant unrestricted access.
+  if (!scope) return false
   const branchKey = normalizeKey(branch)
-  if (!branchKey) return true
+  if (!branchKey) return false
   return branchKey === scope
 }
 
@@ -412,9 +498,9 @@ function assertBranchAccess(session: FeeTrackSession, branch?: string | null) {
 }
 
 function defaultEventBranch(session: FeeTrackSession) {
-  const scope = normalizeKey(sessionBranchScope(session))
-  if (!scope || scope === 'all') return ''
-  return normalizeBranch(sessionBranchScope(session))
+  const rawScope = sessionBranchScope(session)
+  if (isExplicitGlobalScope(rawScope) || !normalizeKey(rawScope)) return ''
+  return normalizeBranch(rawScope)
 }
 
 function slugify(value: unknown) {
@@ -463,6 +549,23 @@ function mapEventParticipant(participant: FeeTrackEventParticipant) {
     branchName: String(participant.branchName || ''),
     belt: String(participant.belt || ''),
     photoUrl: resolvedProfilePhoto(participant),
+    // Registration metadata. Payment status is deliberately absent: paying a fee
+    // is not participation, approval or sporting achievement.
+    registrationCategories: participant.registrationCategories ?? [],
+    registrationAgeGroup: String(participant.registrationAgeGroup || ''),
+    // Actual age at the event date from the verified DOB. Null means unknown;
+    // the workspace shows it as unknown and never substitutes the age group.
+    registrationAgeAtEvent: typeof participant.registrationAgeAtEvent === 'number'
+      ? participant.registrationAgeAtEvent
+      : null,
+    registrationWeightCategory: String(participant.registrationWeightCategory || ''),
+    registrationWeightVerified: participant.registrationWeightVerified ?? null,
+    registrationParentConfirmed: participant.registrationParentConfirmed ?? null,
+    registrationApproved: participant.registrationApproved ?? null,
+    registrationAttendance: participant.registrationAttendance ?? null,
+    registrationWithdrawn: participant.registrationWithdrawn ?? false,
+    registrationFeeCategory: String(participant.registrationFeeCategory || ''),
+    registrationNotes: String(participant.registrationNotes || ''),
   }
 }
 
@@ -859,13 +962,23 @@ async function login(body: ActionBody) {
     throw new AuthenticationError('Invalid FeeTrack credentials.')
   }
 
+  if (!isFeeTrackTokenSigningConfigured()) {
+    throw new AppError(
+      'FEETRACK_NOT_CONFIGURED',
+      'FeeTrack staff token signing is not configured. Set FEETRACK_STAFF_TOKEN_SECRET.',
+      503
+    )
+  }
+
   return {
     success: true,
     staff: {
       id: staff.id,
       name: staff.name || staff.id,
       role: staff.role,
-      branchScope: staff.branchScope || 'all',
+      // Preserve explicit scope only; missing/blank scope must not become global.
+      branchScope: staff.branchScope ?? '',
+      sessionToken: issueFeeTrackStaffToken(staff.id),
     },
   }
 }
@@ -913,6 +1026,86 @@ async function getStudents(session: FeeTrackSession, body: ActionBody) {
       mapStudent(student, nonRecurring.get(String(student.skfId || '')), { month, year })
     ),
   }
+}
+
+/**
+ * Resolve one student by SKF ID without a client-supplied branch.
+ *
+ * Resolution is anchored on the permanent athlete identity, so it works for a
+ * new joiner, a student on a break, a discontinued student, or any student
+ * without a current-month fee row. The fee summary is best-effort and never
+ * fabricates a zero balance when the financial read is unavailable.
+ */
+async function findStudent(session: FeeTrackSession, body: ActionBody) {
+  const skfId = String(body.skfId || '').trim().toUpperCase()
+  if (!skfId) throw new ValidationError({ skfId: ['Student SKF ID is required.'] })
+
+  let profile
+  try {
+    profile = await getStudentProfile(session, { skfId })
+  } catch (error) {
+    // Unknown and out-of-scope students fail closed identically.
+    if (error instanceof NotFoundError || error instanceof AuthorizationError) {
+      return { success: true, student: null }
+    }
+    throw error
+  }
+
+  const year = targetYear(body.year)
+  const month = monthName(body.month)
+  let feeEntry: Record<string, unknown> | null = null
+  let financeAvailable = true
+  try {
+    const data = await FeeOperationsService.getStudent(session, skfId, year)
+    const entries = (data.entries || []) as Array<Record<string, unknown>>
+    feeEntry =
+      entries.find(
+        (entry) =>
+          entry.feeType === 'monthly' &&
+          normalizeKey(entry.month) === normalizeKey(month) &&
+          Number(entry.year) === year,
+      ) || null
+  } catch (error) {
+    financeAvailable = false
+    logger.warn('feetrack.find_student_finance_unavailable', { skfId, error })
+  }
+
+  const student = {
+    id: profile.skfId,
+    name: profile.name,
+    parentName: profile.parentName,
+    status: profile.status,
+    fee: feeEntry ? Number(feeEntry.amount || 0) : undefined,
+    phone: profile.phone,
+    whatsapp: profile.phone,
+    dateOfBirth: profile.dateOfBirth,
+    email: profile.email,
+    gender: profile.gender,
+    branch: profile.branch,
+    belt: profile.belt,
+    paid: feeEntry ? String(feeEntry.status || '') === 'paid' : undefined,
+    monthStatus: feeEntry ? String(feeEntry.status || '') : undefined,
+    joinMonth: 0,
+    financeAvailable,
+  }
+
+  return { success: true, student }
+}
+
+/**
+ * Update ordinary, non-authoritative student profile fields.
+ *
+ * Deliberately excluded: SKF ID, belt, branch, status, monthly fee and every
+ * sporting or financial value. Those keep their existing authorized workflows
+ * so ordinary profile editing can never rewrite an earned qualification,
+ * ranking contribution or fee history. The write is column-scoped and guarded
+ * by an optimistic concurrency check, so a concurrent tournament publication
+ * is never overwritten and two administrators cannot silently clobber each
+ * other's correction.
+ */
+async function updateStudentProfile(session: FeeTrackSession, body: ActionBody) {
+  const result = await updateStudentProfileAuthoritative(session, body as Record<string, unknown>)
+  return { success: true, data: result }
 }
 
 async function markPaid(session: FeeTrackSession, body: ActionBody) {
@@ -2117,22 +2310,313 @@ async function findAthleteForAssignment(session: FeeTrackSession, source: Record
   return athlete
 }
 
-async function saveEventParticipants(event: FeeTrackEvent, participants: FeeTrackEventParticipant[]) {
-  const payload = await withLegacyApiError(() => (
-    event.type === 'tournament'
-      ? validateTournamentPayload({ ...event, participants })
-      : validateEventPayload({ ...event, participants })
-  ))
-  const updated = await withLegacyApiError(() => updateEventRecordLive(event.id, payload as Partial<TournamentRecord>)) as FeeTrackEvent | null
-  if (!updated) throw new NotFoundError('Event')
+/**
+ * Authoritative student identity for a registration.
+ *
+ * Identity fields (name, SKF ID, branch, belt, photo) are resolved from the
+ * authoritative athlete repository and NEVER taken from the request body: a
+ * forged name, a substituted SKF ID or an invented branch cannot enter an
+ * event record through this path. Registration *metadata* (categories, age
+ * group, weight, confirmations, attendance) is operational data the
+ * administrator records about the participation itself.
+ *
+ * Historical snapshots stay readable: an update to a participant whose student
+ * no longer resolves keeps the stored identity instead of inventing a new one.
+ */
+type ResolvedRegistrationIdentity = {
+  athleteId: string
+  skfId: string
+  athleteName: string
+  branchName: string
+  belt: string
+  photoUrl: string
+  /** Actual age in whole years at the event date, from verified DOB. */
+  ageAtEvent: number | null
+}
 
-  if (updated.type === 'tournament') {
-    revalidateTournamentSitePaths(updated)
-  } else {
-    revalidateEventSitePaths(updated)
+async function resolveRegistrationIdentity(
+  session: FeeTrackSession,
+  input: Record<string, unknown>,
+  existing?: FeeTrackEventParticipant,
+  eventDate?: string | null
+): Promise<ResolvedRegistrationIdentity> {
+  const skfId = normaliseSkfId(String(input.skfId || existing?.skfId || ''))
+  const athleteId = String(input.athleteId || existing?.athleteId || '').trim()
+
+  if (!skfId && !athleteId && !existing) {
+    throw new ValidationError({ registration: ['Provide a student to register.'] })
   }
 
-  return updated
+  const athletes = (await getAllAthletesLive()) as FeeTrackAthlete[]
+  const athlete = athletes.find((entry) => (
+    (athleteId && String(entry.id || '') === athleteId) ||
+    (skfId && normaliseSkfId(String(entry.skfId || '')) === skfId)
+  )) || null
+
+  if (athlete) {
+    if (String(athlete.status || '').toLowerCase() === 'inactive') {
+      throw new ValidationError({ athlete: ['Inactive students cannot be registered for events.'] })
+    }
+    assertBranchAccess(session, athlete.branchName)
+    const dob = typeof athlete.dateOfBirth === 'string' ? athlete.dateOfBirth : null
+    return {
+      athleteId: String(athlete.id || ''),
+      skfId: normaliseSkfId(String(athlete.skfId || skfId || '')),
+      athleteName: nameForAthlete(athlete),
+      branchName: String(athlete.branchName || ''),
+      belt: String(athlete.currentBelt || ''),
+      photoUrl: resolvedProfilePhoto(athlete),
+      ageAtEvent: actualAgeAtDate(dob, eventDate),
+    }
+  }
+
+  // The student no longer resolves. A brand-new registration fails closed; an
+  // existing historical participant keeps its stored snapshot.
+  if (!existing) {
+    throw new NotFoundError('Student')
+  }
+  return {
+    athleteId: String(existing.athleteId || ''),
+    skfId: normaliseSkfId(String(existing.skfId || skfId || '')),
+    athleteName: String(existing.athleteName || ''),
+    branchName: String(existing.branchName || ''),
+    belt: String(existing.belt || ''),
+    photoUrl: String(existing.photoUrl || ''),
+    ageAtEvent: actualAgeAtDate(
+      typeof (existing as unknown as { dateOfBirth?: string }).dateOfBirth === 'string'
+        ? ((existing as unknown as { dateOfBirth?: string }).dateOfBirth as string | null)
+        : null,
+      eventDate
+    ),
+  }
+}
+
+/**
+ * Actual age in whole years at the event date. A missing or unparsable DOB
+ * returns null and the workspace shows the age as unknown — an age is never
+ * substituted from a category or invented.
+ */
+function actualAgeAtDate(dateOfBirth: string | null, eventDate?: string | null): number | null {
+  if (!dateOfBirth) return null
+  const dob = new Date(`${dateOfBirth.slice(0, 10)}T00:00:00.000Z`)
+  if (!Number.isFinite(dob.getTime())) return null
+  const rawEvent = String(eventDate || '').slice(0, 10)
+  const event = rawEvent ? new Date(`${rawEvent}T00:00:00.000Z`) : new Date()
+  if (!Number.isFinite(event.getTime())) return null
+  let age = event.getUTCFullYear() - dob.getUTCFullYear()
+  const monthDiff = event.getUTCMonth() - dob.getUTCMonth()
+  if (monthDiff < 0 || (monthDiff === 0 && event.getUTCDate() < dob.getUTCDate())) {
+    age -= 1
+  }
+  return age >= 0 && age < 130 ? age : null
+}
+
+/**
+ * Registration metadata for one participant.
+ *
+ * Stored additively inside the event's existing `participants` JSON so existing
+ * event records keep working. Payment status is deliberately NOT stored here:
+ * participation, approval and sporting achievement are separate facts.
+ */
+async function normaliseRegistration(
+  input: Record<string, unknown>,
+  session: FeeTrackSession,
+  event: FeeTrackEvent,
+  existing?: FeeTrackEventParticipant
+) {
+  const identity = await resolveRegistrationIdentity(session, input, existing, event.date)
+  const categories = Array.isArray(input.categories)
+    ? input.categories.map((value) => String(value || '').trim().toLowerCase()).filter(Boolean)
+    : existing?.registrationCategories ?? []
+
+  const bool = (value: unknown, fallback: boolean | null) => (
+    value === undefined ? fallback : value === true || value === 'true'
+  )
+  const attendance = String(input.attendance || existing?.registrationAttendance || '').trim().toLowerCase()
+  const weightCategory = String(input.weightCategory ?? existing?.registrationWeightCategory ?? '').trim()
+  const weightVerified = input.registrationWeightVerified !== undefined || input.weightVerified !== undefined
+    ? bool(input.registrationWeightVerified ?? input.weightVerified, null)
+    : existing?.registrationWeightVerified ?? null
+  // A measured weight that was never verified is shown as unverified; an
+  // unverified weight is never treated as a verified one.
+  const verifiedWeight = weightVerified === true ? weightCategory : weightCategory
+
+  return {
+    participantId: String(input.participantId || input.id || existing?.id || ''),
+    ...identity,
+    // Sponsorship snapshot: the belt the student actually held on the day.
+    beltAtEvent: identity.belt,
+    // Persist the same registration-prefixed keys the read mappers expose, so
+    // age group, measured weight and actual age survive a save/reload cycle.
+    registrationAgeGroup: String(input.ageGroup || existing?.registrationAgeGroup || existing?.ageGroup || ''),
+    registrationAgeAtEvent: identity.ageAtEvent,
+    registrationWeightCategory: verifiedWeight,
+    registrationCategories: categories,
+    // Key names must match the persisted registration fields, otherwise the
+    // values survive in memory but are lost on the next read.
+    registrationWeightVerified: weightVerified,
+    registrationParentConfirmed: bool(input.registrationParentConfirmed ?? input.parentConfirmed, existing?.registrationParentConfirmed ?? null),
+    registrationApproved: bool(input.registrationApproved ?? input.approved, existing?.registrationApproved ?? null),
+    registrationAttendance: attendance === 'present' || attendance === 'absent' ? attendance : null,
+    registrationWithdrawn: bool(input.registrationWithdrawn, existing?.registrationWithdrawn ?? false),
+    registrationFeeCategory: String(input.registrationFeeCategory || existing?.registrationFeeCategory || 'combined'),
+    registrationNotes: String(input.registrationNotes || existing?.registrationNotes || ''),
+  } as FeeTrackEventParticipant
+}
+
+async function upsertEventRegistration(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const event = await getFeeTrackEvent(session, body.eventId || body.id)
+  const registration = (body.registration && typeof body.registration === 'object')
+    ? body.registration as Record<string, unknown>
+    : body
+  const skfId = normaliseSkfId(String(registration.skfId || ''))
+  const participantId = String(registration.participantId || registration.id || '')
+  let saved: FeeTrackEventParticipant | null = null
+
+  // The write is merged onto a freshly-read event inside `saveEventParticipants`
+  // and guarded by the read's `updated_at`. If another administrator saves
+  // first, the save is retried against their copy instead of overwriting it.
+  const { updated } = await saveEventParticipants(event, async (base) => {
+    const participants = [...(base.participants || [])]
+    const index = participants.findIndex((entry) => (
+      (participantId && String(entry.id || '') === participantId) ||
+      (skfId && normaliseSkfId(String(entry.skfId || '')) === skfId) ||
+      (registration.athleteId && String(entry.athleteId || '') === String(registration.athleteId))
+    ))
+
+    if (index === -1) {
+      if (!skfId && !registration.athleteId) {
+        throw new ValidationError({ registration: ['Provide a student to register.'] })
+      }
+      // A second registration for the same student is rejected: registration
+      // is idempotent per student per event.
+      const duplicate = participants.findIndex((entry) => (
+        (skfId && normaliseSkfId(String(entry.skfId || '')) === skfId) ||
+        (registration.athleteId && String(entry.athleteId || '') === String(registration.athleteId))
+      ))
+      if (duplicate !== -1) {
+        throw new ValidationError({ registration: ['This student is already registered for this event.'] })
+      }
+      saved = await normaliseRegistration(registration, session, base)
+      participants.push(saved)
+    } else {
+      saved = await normaliseRegistration(registration, session, base, participants[index])
+      participants[index] = saved
+    }
+
+    return participants
+  })
+
+  return { success: true, data: { event: mapEventForFeeTrack(updated), registration: saved } }
+}
+
+async function bulkUpdateEventRegistrations(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const event = await getFeeTrackEvent(session, body.eventId || body.id)
+  const updates = Array.isArray(body.updates) ? body.updates as Record<string, unknown>[] : []
+  if (updates.length === 0) {
+    throw new ValidationError({ updates: ['At least one registration update is required.'] })
+  }
+
+  // Every row is checked against the event and the authoritative student
+  // repository BEFORE anything is written: an unregistered or unknown student
+  // fails the whole operation closed rather than silently skipping a row.
+  // Registration membership is checked first so a student who is not part of
+  // this event is reported as a bad request, not as a missing student.
+  const athletes = (await getAllAthletesLive()) as FeeTrackAthlete[]
+  const currentParticipants = event.participants || []
+
+  for (const update of updates) {
+    const skfId = normaliseSkfId(String(update.skfId || ''))
+    const athleteId = String(update.athleteId || '').trim()
+    const registered = currentParticipants.some((entry) => (
+      (skfId && normaliseSkfId(String(entry.skfId || '')) === skfId) ||
+      (athleteId && String(entry.athleteId || '') === athleteId)
+    ))
+    if (!registered) {
+      throw new ValidationError({
+        updates: [`Student ${skfId || athleteId || 'unknown'} is not registered for this event.`],
+      })
+    }
+    const athlete = athletes.find((entry) => (
+      (skfId && normaliseSkfId(String(entry.skfId || '')) === skfId) ||
+      (athleteId && String(entry.id || '') === athleteId)
+    ))
+    if (!athlete) {
+      throw new NotFoundError(`Student ${skfId || athleteId || 'unknown'}`)
+    }
+    assertBranchAccess(session, athlete.branchName)
+  }
+
+  const { updated } = await saveEventParticipants(event, async (base) => {
+    const participants = [...(base.participants || [])]
+    for (const update of updates) {
+      const skfId = normaliseSkfId(String(update.skfId || ''))
+      const athleteId = String(update.athleteId || '').trim()
+      const index = participants.findIndex((entry) => (
+        (skfId && normaliseSkfId(String(entry.skfId || '')) === skfId) ||
+        (athleteId && String(entry.athleteId || '') === athleteId)
+      ))
+      if (index === -1) {
+        throw new ValidationError({
+          updates: [`Student ${skfId || athleteId || 'unknown'} is not registered for this event.`],
+        })
+      }
+      participants[index] = await normaliseRegistration(update, session, base, participants[index])
+    }
+    return participants
+  })
+
+  return { success: true, data: { event: mapEventForFeeTrack(updated), updated: updates.length } }
+}
+
+async function saveEventParticipants(
+  event: FeeTrackEvent,
+  mutate: (base: FeeTrackEvent) => Promise<FeeTrackEventParticipant[]>
+) {
+  const MAX_ATTEMPTS = 3
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    // Re-read on every attempt. The mutation is applied to the copy that is
+    // actually about to be written, so a change to a different participant made
+    // between attempts is preserved.
+    const base = (await getEventByIdAdminLive(event.id)) as FeeTrackEvent | null
+    if (!base) throw new NotFoundError('Event')
+
+    const participants = await mutate(base)
+    const payload = await withLegacyApiError(() => (
+      base.type === 'tournament'
+        ? validateTournamentPayload({ ...base, participants })
+        : validateEventPayload({ ...base, participants })
+    ))
+
+    let updated: FeeTrackEvent | null = null
+    try {
+      updated = await updateEventRecordLive(
+        base.id,
+        payload as Partial<TournamentRecord>,
+        { expectedUpdatedAt: typeof base.updatedAt === 'string' ? base.updatedAt : null }
+      ) as FeeTrackEvent | null
+    } catch (error) {
+      // A concurrent save invalidated the guard. Reload and reapply; anything
+      // else (including a genuine slug conflict) keeps its normal mapping.
+      if (error instanceof ConflictError && attempt < MAX_ATTEMPTS) continue
+      return await withLegacyApiError(() => { throw error })
+    }
+
+    if (!updated) throw new NotFoundError('Event')
+
+    if (updated.type === 'tournament') {
+      revalidateTournamentSitePaths(updated)
+    } else {
+      revalidateEventSitePaths(updated)
+    }
+
+    return { updated, participants }
+  }
+
+  throw new ConflictError('This event changed while you were editing it. Reload and retry.')
 }
 
 async function assignEventStudent(session: FeeTrackSession, body: ActionBody) {
@@ -2161,7 +2645,14 @@ async function assignEventStudent(session: FeeTrackSession, body: ActionBody) {
     belt: String(athlete.currentBelt || ''),
     photoUrl: resolvedProfilePhoto(athlete),
   }
-  const updated = await saveEventParticipants(event, [...existingParticipants, nextParticipant])
+  const { updated } = await saveEventParticipants(event, async (base) => {
+    const participants = [...(base.participants || [])]
+    const alreadyAssigned = participants.some((participant) => (
+      (nextParticipant.id && String(participant.id || '') === nextParticipant.id) ||
+      (athleteSkfId && normaliseSkfId(String(participant.skfId || '')) === athleteSkfId)
+    ))
+    return alreadyAssigned ? participants : [...participants, nextParticipant]
+  })
 
   // Auto-generate fees for belt exam / grading events so fees appear without extra steps
   if (event.type === 'grading' || event.name?.toLowerCase().includes('examination')) {
@@ -2190,14 +2681,427 @@ async function removeEventStudent(session: FeeTrackSession, body: ActionBody) {
     (participantId && String(participant.id || '') === participantId) ||
     (skfId && normaliseSkfId(String(participant.skfId || '')) === skfId)
   ))
-  const nextParticipants = existingParticipants.filter((participant) => !removed.includes(participant))
-  const updated = await saveEventParticipants(event, nextParticipants)
+  const { updated } = await saveEventParticipants(event, async (base) => (
+    (base.participants || []).filter((participant) => !(
+      (participantId && String(participant.id || '') === participantId) ||
+      (skfId && normaliseSkfId(String(participant.skfId || '')) === skfId)
+    ))
+  ))
 
   for (const participant of removed) {
     revalidateAthleteSitePaths(String(participant.skfId || ''))
   }
 
   return { success: true, data: { event: mapEventForFeeTrack(updated) } }
+}
+
+/**
+ * Grading-attempt history for one student.
+ *
+ * Read access follows the same branch scope as the rest of FeeTrack: a
+ * branch-scoped staff member only reads students inside their branch.
+ */
+/**
+ * Recognition actions on the main FeeTrack integration surface.
+ *
+ * These delegate to the same authoritative repository used by the dedicated
+ * recognition route, so nomination, approval, rejection and withdrawal cannot
+ * behave differently depending on which surface a client uses.
+ */
+async function listNominationsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const status = String(body.status || 'all')
+  const { nominations, available } = await listRecognitionNominations({
+    status: (['pending', 'approved', 'rejected', 'withdrawn', 'all'].includes(status)
+      ? status
+      : 'all') as 'pending',
+    eventId: body.eventId ? String(body.eventId) : undefined,
+  })
+  const scoped = nominations.filter((nomination) => canAccessBranch(session, nomination.branchName))
+  return { success: true, data: { nominations: scoped, durable: available } }
+}
+
+async function createNominationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const canNominate = session.user.role !== 'fee_viewer'
+  if (!canNominate) throw new AuthorizationError('Fee viewer access is read-only.')
+
+  const eventId = String(body.eventId || '').trim()
+  if (!eventId) throw new ValidationError({ eventId: ['An event is required for a recognition nomination.'] })
+
+  const event = await getFeeTrackEvent(session, eventId)
+  assertBranchAccess(session, event.hostingBranch)
+
+  // Nominating a student is also a student-scoped action: an approver outside
+  // the student's branch may not nominate them, even for an event they host.
+  const nominateSkfId = normaliseSkfId(String(body.skfId || ''))
+  if (nominateSkfId) {
+    const nominee = (await getAllAthletesLive() as FeeTrackAthlete[]).find((athlete) => (
+      normaliseSkfId(String(athlete.skfId || '')) === nominateSkfId
+    ))
+    if (nominee) assertBranchAccess(session, nominee.branchName)
+  }
+
+  const result = await createRecognitionNomination({
+    nomination: {
+      eventId,
+      eventType: String(body.eventType || event.type || 'tournament'),
+      participantId: body.participantId ? String(body.participantId) : null,
+      skfId: body.skfId ? String(body.skfId) : null,
+      athleteName: String(body.athleteName || ''),
+      branchName: body.branchName ? String(body.branchName) : String(event.hostingBranch || ''),
+      context: String(body.context || 'tournament'),
+      category: String(body.category || 'other'),
+      contextExamLevel: body.contextExamLevel ? String(body.contextExamLevel) : null,
+      // The event classification and the occurrence date come from the stored
+      // event, never from the request: a nomination must not be able to declare
+      // its own difficulty band or invent a date for the recognised performance.
+      eventLevel: String(event.level || '') || null,
+      eventDifficultyBand: String(event.difficultyBand || event.difficulty_band || '') || null,
+      recognitionKind: String(body.recognitionType || 'outstanding-performance') || null,
+      occurredOn: String(event.date || '') || null,
+      observedTechnicalExcellence: String(body.observedTechnicalExcellence || ''),
+      challengeOrExpectation: String(body.challengeOrExpectation || ''),
+      reason: String(body.reason || ''),
+      evidence: body.evidence,
+    },
+    actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
+  })
+
+  if (result.nomination) {
+    return { success: true, data: { nomination: result.nomination } }
+  }
+  if (result.reason === 'duplicate_recognition') {
+    throw new AppError(
+      'DUPLICATE_RECOGNITION',
+      'An equivalent recognition already exists for this performance.',
+      409
+    )
+  }
+  throw new AppError(
+    'RECOGNITION_NOT_DURABLE',
+    'Recognition nominations require migration 058 to be applied.',
+    503
+  )
+}
+
+async function reviewNominationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const nominationId = String(body.nominationId || '').trim()
+  if (!nominationId) throw new ValidationError({ nominationId: ['A nomination is required.'] })
+
+  // The action is an explicit decision: approve or reject. A request body can
+  // never imply an approval by omission.
+  const rawAction = String(body.reviewAction ?? body.action ?? '').trim().toLowerCase()
+  if (rawAction !== 'approve' && rawAction !== 'reject') {
+    throw new ValidationError({
+      reviewAction: ['reviewAction must be exactly "approve" or "reject".'],
+    })
+  }
+  const action = rawAction as 'approve' | 'reject'
+
+  const result = await reviewRecognitionNomination({
+    nominationId,
+    action,
+    reason: body.reason ? String(body.reason) : undefined,
+    actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
+    // Self-approval is a server-side policy decision. The request body can never
+    // authorize a staff member to approve their own nomination.
+    allowSelfApproval: RECOGNITION_SELF_APPROVAL_POLICY === 'admin' && session.user.role === 'admin',
+  })
+
+  if (!result.decision.allowed) {
+    const forbidden = result.decision.code === 'not_approver' || result.decision.code === 'self_approval'
+    throw new AppError(
+      forbidden ? 'FORBIDDEN' : 'INVALID_REVIEW',
+      result.decision.reason,
+      forbidden ? 403 : 400
+    )
+  }
+  if (result.nomination) {
+    return { success: true, data: { nomination: result.nomination } }
+  }
+  throw new AppError(
+    'RECOGNITION_NOT_DURABLE',
+    'Recognition nominations require migration 058 to be applied.',
+    503
+  )
+}
+
+async function withdrawNominationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const nominationId = String(body.nominationId || '').trim()
+  if (!nominationId) throw new ValidationError({ nominationId: ['A nomination is required.'] })
+
+  const result = await reviewRecognitionNomination({
+    nominationId,
+    action: 'withdraw',
+    reason: body.reason ? String(body.reason) : undefined,
+    actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
+  })
+
+  if (!result.decision.allowed) {
+    throw new AppError('INVALID_REVIEW', result.decision.reason, 400)
+  }
+  return { success: true, data: { nomination: result.nomination ?? null } }
+}
+
+async function listGradingAttemptsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const skfId = normaliseSkfId(String(body.skfId || body.studentId || ''))
+  if (!skfId) throw new ValidationError({ skfId: ['A student is required.'] })
+
+  const athlete = (await getAllAthletesLive() as FeeTrackAthlete[]).find((entry) => (
+    normaliseSkfId(String(entry.skfId || '')) === skfId
+  ))
+  if (!athlete) throw new NotFoundError('Student')
+  assertBranchAccess(session, athlete.branchName)
+
+  const attempts = await listGradingAttempts(skfId)
+  const qualification = await readQualification(skfId)
+  // Promotion lifecycle per attempt: proposed → approved → awarded. These come
+  // from persisted state, never from a frontend flag.
+  const promotions = await Promise.all(attempts.map(async (attempt) => {
+    const [approval, revision] = await Promise.all([
+      readPromotionApproval(attempt.attemptKey),
+      readAssessmentRevision(attempt.attemptKey),
+    ])
+    return {
+      attemptKey: attempt.attemptKey,
+      assessmentRevision: revision,
+      promotionState: attempt.appliedToQualification
+        ? 'awarded'
+        : approval.valid
+          ? 'approved'
+          : 'proposed',
+      approval: approval.approval,
+      approvalReason: approval.reason,
+      needsReview: attempt.needsReview,
+    }
+  }))
+  return { success: true, data: { attempts, qualification, summary: summariseAttempts(attempts), promotions } }
+}
+
+/**
+ * Record one grading attempt.
+ *
+ * Writing is an event-write permission inside the caller's branch scope. The
+ * attempt identity is derived from the event and student, so a publication
+ * retry appends nothing and applies the promotion exactly once.
+ *
+ * Recording is a PROPOSAL: the assessment is permanent history, but the
+ * qualification it proposes is applied only after an independent authenticated
+ * approval (approve_grading_promotion) and publication — never by saving.
+ */
+async function recordGradingAttemptFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+
+  const event = await getFeeTrackEvent(session, body.eventId || body.id)
+  const attempt = (body.attempt && typeof body.attempt === 'object')
+    ? body.attempt as Record<string, unknown>
+    : body
+  const skfId = normaliseSkfId(String(attempt.skfId || body.skfId || ''))
+  if (!skfId) throw new ValidationError({ skfId: ['A student is required.'] })
+
+  const athlete = (await getAllAthletesLive() as FeeTrackAthlete[]).find((entry) => (
+    normaliseSkfId(String(entry.skfId || '')) === skfId
+  ))
+  if (!athlete) throw new NotFoundError('Student')
+  assertBranchAccess(session, athlete.branchName)
+
+  const attemptedBelt = String(attempt.attemptedBelt || athlete.currentBelt || '').trim()
+  const awardedBelt = attempt.awardedBelt ? String(attempt.awardedBelt).trim() : ''
+  const resultStatus = String(attempt.resultStatus || attempt.result || 'pending').trim().toLowerCase()
+  const attemptNumber = Number(attempt.attemptNumber || 1) || 1
+
+  const result = await recordGradingAttempt({
+    attemptKey: attempt.attemptKey
+      ? String(attempt.attemptKey)
+      : buildAttemptKey({
+          eventId: event.id,
+          skfId,
+          // Later attempts at the same event carry a higher attempt number so a
+          // legitimate repeat is a distinct record.
+          attemptNumber,
+        }),
+    skfId,
+    eventId: event.id,
+    eventName: event.name,
+    examDate: String(attempt.examDate || event.date || new Date().toISOString().slice(0, 10)),
+    previousBelt: attempt.previousBelt
+      ? String(attempt.previousBelt)
+      : String(athlete.currentBelt || ''),
+    attemptedBelt,
+    awardedBelt: resultStatus === 'pass' ? awardedBelt || attemptedBelt : awardedBelt || null,
+    examinerName: attempt.examinerName ? String(attempt.examinerName) : null,
+    assessmentScore: attempt.assessmentScore === undefined ? null : Number(attempt.assessmentScore),
+    grade: attempt.grade ? String(attempt.grade) : null,
+    remarks: attempt.remarks ? String(attempt.remarks) : null,
+    resultStatus,
+    promotionType: attempt.promotionType ? String(attempt.promotionType) : 'single',
+    // A multi-grade promotion is proposed here and authorized later by the
+    // authenticated approval action; a request-body approver string is never
+    // proof of approval and is not accepted as one.
+    multiGradeAuthorizedBy: null,
+    needsReview: attempt.needsReview === true,
+    recordedBy: session.user.id,
+  })
+
+  if (!result.applied) {
+    return Response.json(
+      {
+        success: false,
+        error: result.detail || 'The grading attempt could not be recorded.',
+        code: 'grading_attempt_not_recorded',
+      },
+      { status: result.reason === 'unavailable' ? 503 : 400 }
+    )
+  }
+
+  revalidateAthleteSitePaths(skfId)
+  return {
+    success: true,
+    data: {
+      attempt: result.attempt,
+      alreadyRecorded: result.alreadyRecorded,
+      // The attempt is a proposal: nothing is applied to the qualification yet.
+      appliedToQualification: result.attempt.appliedToQualification,
+      promotionState: result.attempt.appliedToQualification
+        ? 'awarded'
+        : 'proposed',
+    },
+  }
+}
+
+/**
+ * Approve one proposed promotion.
+ *
+ * The approver is the authenticated session identity, validated against the
+ * staff accounts by the database function. The recording administrator cannot
+ * approve their own attempt, a forged staff identifier cannot approve
+ * anything, and an approval is rejected once the assessment revision it was
+ * bound to has changed.
+ */
+async function approveGradingPromotionFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+
+  const attemptKey = String(body.attemptKey || (body.attempt as { attemptKey?: unknown } | undefined)?.attemptKey || '').trim()
+  if (!attemptKey) throw new ValidationError({ attemptKey: ['An attempt is required to approve.'] })
+
+  // The approver must be a real, active staff account: an authenticated
+  // identity, not a name typed into the request.
+  const approver = await getActiveStaffById(session.user.id)
+  if (!approver?.id) {
+    throw new AuthorizationError('The approving staff account could not be verified.')
+  }
+  if (!FEE_TRACK_ROLES.has(approver.role)) {
+    throw new AuthorizationError('This staff account cannot approve a promotion.')
+  }
+
+  const assessmentRevision = String(body.assessmentRevision || '').trim()
+  if (!assessmentRevision) {
+    throw new ValidationError({
+      assessmentRevision: ['The reviewed assessment revision is required.'],
+    })
+  }
+
+  const decision = await approveGradingPromotion({
+    attemptKey,
+    approvedBy: approver.id,
+    promotionType: body.promotionType ? String(body.promotionType) : null,
+    proposedBelt: body.proposedBelt ? String(body.proposedBelt) : null,
+    assessmentRevision,
+    reason: body.reason ? String(body.reason) : null,
+  })
+
+  if (!decision.approved) {
+    const status = decision.reason === 'unavailable' ? 503 : 400
+    return Response.json(
+      {
+        success: false,
+        error: decision.reason === 'unavailable'
+          ? 'Promotion approvals require migration 081 to be applied.'
+          : decision.reason,
+        code: 'grading_promotion_not_approved',
+      },
+      { status }
+    )
+  }
+
+  const state = await readPromotionApproval(attemptKey)
+  return {
+    success: true,
+    data: {
+      approval: decision.approval,
+      promotionState: state.valid ? 'approved' : 'awaiting_approval',
+    },
+  }
+}
+
+/** Current promotion state for one attempt (proposed / awaiting / approved / awarded). */
+async function applyGradingPromotionsForEventFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const event = await getFeeTrackEvent(session, body.eventId || body.id)
+  const result = await applyGradingPromotionsForEvent(event.id)
+  const failed = (result.results || []).filter((r) => !r.applied && r.reason !== 'already_applied')
+  const qualificationApplyState = failed.length === 0 && result.available !== false ? 'complete' : 'pending_recovery'
+  // best-effort: persist durable state on latest committed publication op for this event
+  if (isSupabaseReady()) {
+    const { data: op } = await supabaseAdmin
+      .from('publication_operations')
+      .select('id')
+      .eq('event_id', event.id)
+      .eq('status', 'committed')
+      .order('committed_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (op?.id) {
+      await setPublicationQualificationApplyState({
+        operationId: String(op.id),
+        state: qualificationApplyState,
+        error: failed.length > 0 ? `promotion_application_incomplete:${failed.map((f) => `${f.attemptKey}:${f.reason}`).join(',')}` : null,
+        result,
+      }).catch(() => undefined)
+    }
+  }
+  return {
+    success: failed.length === 0 && result.available !== false,
+    data: {
+      eventId: event.id,
+      available: result.available,
+      results: result.results,
+      failed,
+      qualificationApplyState,
+    },
+  }
+}
+
+async function gradingPromotionStateFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const attemptKey = String(body.attemptKey || '').trim()
+  if (!attemptKey) throw new ValidationError({ attemptKey: ['An attempt is required.'] })
+
+  const attempts = await listGradingAttempts(String(body.skfId || ''))
+  const attempt = attempts.find((entry) => entry.attemptKey === attemptKey)
+  if (!attempt) throw new NotFoundError('Attempt')
+
+  const athlete = (await getAllAthletesLive() as FeeTrackAthlete[]).find((entry) => (
+    normaliseSkfId(String(entry.skfId || '')) === normaliseSkfId(attempt.skfId)
+  ))
+  if (athlete) assertBranchAccess(session, athlete.branchName)
+
+  const approval = await readPromotionApproval(attemptKey)
+  const revision = await readAssessmentRevision(attemptKey)
+  return {
+    success: true,
+    data: {
+      attemptKey,
+      assessmentRevision: revision,
+      promotionState: attempt.appliedToQualification
+        ? 'awarded'
+        : approval.valid
+          ? 'approved'
+          : 'proposed',
+      approval: approval.approval,
+      approvalReason: approval.reason,
+      needsReview: attempt.needsReview,
+    },
+  }
 }
 
 async function syncEligibleBeltExamParticipants(session: FeeTrackSession, body: ActionBody) {
@@ -2241,9 +3145,24 @@ async function syncEligibleBeltExamParticipants(session: FeeTrackSession, body: 
     addedSkfIds.push(skfId)
   }
 
-  let updated = addedSkfIds.length
-    ? await saveEventParticipants(event, nextParticipants)
-    : event
+  let updated: FeeTrackEvent = event
+  if (addedSkfIds.length) {
+    const saved = await saveEventParticipants(event, async (base) => {
+      const participants = [...(base.participants || [])]
+      const knownIds = new Set(participants.map((participant) => String(participant.id || '')))
+      // `nextParticipants` is the original list plus the new additions; only the
+      // additions should be appended to the freshly-read base, so a concurrent
+      // edit to an existing participant is preserved.
+      for (const participant of nextParticipants.slice(existingParticipants.length)) {
+        const id = String(participant.id || '')
+        if (id && knownIds.has(id)) continue
+        participants.push(participant)
+        if (id) knownIds.add(id)
+      }
+      return participants
+    })
+    updated = saved.updated
+  }
 
   if (addedSkfIds.length) {
     try {
@@ -2388,6 +3307,7 @@ function topPerformerAssignmentsFromBody(body: ActionBody) {
     rank: number
     award: string
     notes: string
+    recognitionType: string
   }>()
 
   if (!Array.isArray(source)) return assignments
@@ -2401,6 +3321,7 @@ function topPerformerAssignmentsFromBody(body: ActionBody) {
           rank: rankFallback,
           award: topPerformerAward(rankFallback),
           notes: topPerformerNotes(rankFallback),
+          recognitionType: 'outstanding-performance',
         })
       }
       return
@@ -2416,6 +3337,7 @@ function topPerformerAssignmentsFromBody(body: ActionBody) {
       rank,
       award: String(entry.specialAward || entry.award || topPerformerAward(rank)),
       notes: String(entry.notes || topPerformerNotes(rank)),
+      recognitionType: String(entry.recognitionType || 'outstanding-performance'),
     })
   })
 
@@ -2432,7 +3354,12 @@ function applyWorkflowAnnotationsToResults(results: FeeTrackEventResult[], body:
     const promotion = promotions.get(skfId)
     const next: FeeTrackEventResult = {
       ...result,
-      result: String(result.result || 'pass'),
+      // Never invent an outcome. A result that was not recorded must stay
+      // unrecorded; the achievement projection decides what (if anything) an
+      // absent outcome means. Defaulting to `pass` silently granted a belt.
+      result: result.result === undefined || result.result === null
+        ? result.result
+        : String(result.result),
     }
 
     if (promotion) {
@@ -2444,6 +3371,7 @@ function applyWorkflowAnnotationsToResults(results: FeeTrackEventResult[], body:
       next.specialAward = topPerformer.award
       next.award = topPerformer.award
       next.awardRank = topPerformer.rank
+      next.recognitionType = topPerformer.recognitionType
       next.notes = result.notes
         ? `${result.notes} • ${topPerformer.notes}`
         : topPerformer.notes
@@ -2484,8 +3412,9 @@ async function updateEventResultsRecord(
           results: normalizedResults,
           winners: deriveTournamentWinners(normalizedResults),
           isPublished: extra.isPublished ?? event.isPublished,
+          isResultsPublished: extra.isResultsPublished ?? event.isResultsPublished,
           showInJourney: extra.showInJourney ?? event.showInJourney,
-          resultsAppliedAt: extra.resultsAppliedAt || event.resultsAppliedAt,
+          resultsAppliedAt: extra.resultsAppliedAt ?? event.resultsAppliedAt,
         }),
         type: 'tournament',
       }))
@@ -2497,7 +3426,7 @@ async function updateEventResultsRecord(
         isResultsPublished: extra.isResultsPublished ?? event.isResultsPublished,
         isPublished: extra.isPublished ?? event.isPublished,
         showInJourney: extra.showInJourney ?? event.showInJourney,
-        resultsAppliedAt: extra.resultsAppliedAt || event.resultsAppliedAt,
+        resultsAppliedAt: extra.resultsAppliedAt ?? event.resultsAppliedAt,
       }))
 
   const updated = await withLegacyApiError(() => updateEventRecordLive(event.id, payload as Partial<TournamentRecord>)) as FeeTrackEvent | null
@@ -2523,6 +3452,62 @@ async function saveEventResultsFromFeeTrack(session: FeeTrackSession, body: Acti
   return { success: true, data: { event: mapEventForFeeTrack(updated) } }
 }
 
+/**
+ * A belt examination result may only claim a qualification that has an
+ * independent, authenticated approval bound to this attempt. Publication is a
+ * second writer of `athletes.current_belt` (through the result artifacts), so
+ * without this gate a request body could award a belt that no approver signed
+ * off on. Fail closed: an unapproved claim blocks publication instead of being
+ * silently downgraded to a plain pass.
+ */
+async function assertExaminationPromotionsApproved(eventId: string, results: FeeTrackEventResult[]) {
+  for (const result of results) {
+    const claimed = String(result.beltAwarded || result.promotion || '').trim().toLowerCase()
+    if (!claimed) continue
+
+    const skfId = normaliseSkfId(String(result.skfId || '')).toUpperCase()
+    const attemptKey = String(result.attemptKey || '').trim()
+    const candidateKeys = attemptKey
+      ? [attemptKey]
+      : (await listGradingAttempts(skfId))
+          .filter((attempt) => String(attempt.eventId || '') === eventId)
+          .map((attempt) => attempt.attemptKey)
+
+    let approved = false
+    for (const key of candidateKeys) {
+      const attempts = await listGradingAttempts(skfId)
+      const attempt = attempts.find((entry) => entry.attemptKey === key)
+      // Bind to exact student and exact event; never accept another context.
+      if (!attempt) continue
+      if (normaliseSkfId(String(attempt.skfId || '')).toUpperCase() !== skfId) continue
+      if (String(attempt.eventId || '') !== String(eventId || '')) continue
+
+      const state = await readPromotionApproval(key)
+      const proposed = String(state.approval?.proposedBelt || '').trim().toLowerCase()
+      const approvalEventId = String(state.approval?.eventId || attempt.eventId || '')
+      const approvalSkfId = normaliseSkfId(String(state.approval?.skfId || attempt.skfId || '')).toUpperCase()
+      const approvalRevision = String(state.approval?.assessmentRevision || '').trim()
+      const currentRevision = await readAssessmentRevision(key)
+
+      const revisionMatches = Boolean(approvalRevision) && Boolean(currentRevision) && approvalRevision === currentRevision
+      const identityMatches = approvalSkfId === skfId && approvalEventId === String(eventId || '')
+
+      if (state.valid && proposed === claimed && identityMatches && revisionMatches) {
+        approved = true
+        break
+      }
+    }
+
+    if (!approved) {
+      throw new ValidationError({
+        results: [
+          `${skfId || 'A student'} cannot be awarded ${claimed}: no independent, current promotion approval exists for this exact examination attempt.`,
+        ],
+      })
+    }
+  }
+}
+
 async function publishEventResultsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
   assertEventWrite(session)
   const event = await getFeeTrackEvent(session, body.eventId || body.id)
@@ -2536,36 +3521,203 @@ async function publishEventResultsFromFeeTrack(session: FeeTrackSession, body: A
     throw new ValidationError({ results: ['Record at least one outcome before publishing.'] })
   }
 
+  const examinationType = String(event.type || '').toLowerCase()
+  if (examinationType === 'grading' || examinationType === 'belt-exam') {
+    await assertExaminationPromotionsApproved(event.id, annotatedResults)
+  }
+
+  // C2: acquire publication protection BEFORE mutating the event/results.
+  // This prevents competing writers from entering the same publication window.
+  const kind = event.type === 'tournament' ? 'tournament' : 'event'
+  const resultsSignature = publicationResultsSignature(annotatedResults as unknown[])
+  await sweepStalePublications().catch(() => undefined)
+  const operation = await beginPublication({
+    kind,
+    eventId: event.id,
+    actorStaffId: session.user.id,
+    actorName: session.user.name,
+    idempotencyKey: publicationIdempotencyKey({
+      kind,
+      eventId: event.id,
+      resultsCount: annotatedResults.length,
+      payload: { signature: resultsSignature },
+    }),
+  })
+  if (!operation.available || !operation.operationId) {
+    throw new AppError('PUBLICATION_UNAVAILABLE', 'Atomic publication is not available. Apply migrations 059 and 064 before publishing.', 503)
+  }
+  if (operation.blocked) {
+    throw new AppError('CONFLICT', 'Another publication operation is already in progress for this event.', 409)
+  }
+  await bindPublicationSignature({ operationId: operation.operationId, resultsSignature })
+
+  // Persist results only after the publication operation is claimed. The event
+  // remains unpublished/hidden until the atomic commit below succeeds.
   const saved = await updateEventResultsRecord(event, annotatedResults, {
     status: 'completed',
-    isPublished: true,
-    isResultsPublished: true,
+    isResultsPublished: false,
     showInJourney: true,
+    resultsAppliedAt: '',
   })
 
+  // Build outcome artifacts without mutating athlete rows (source-scoped SQL
+  // merge happens inside the atomic commit).
   const syncSummary = saved.type === 'tournament'
     ? await syncTournamentResultsToAthletes(saved as Parameters<typeof syncTournamentResultsToAthletes>[0])
     : await syncStandaloneEventResultsToAthletes(saved as Parameters<typeof syncStandaloneEventResultsToAthletes>[0])
 
-  const published = await updateEventResultsRecord(saved, Array.isArray(saved.results) ? saved.results : [], {
-    status: 'completed',
-    isPublished: true,
-    isResultsPublished: true,
-    showInJourney: true,
-    resultsAppliedAt: new Date().toISOString(),
-  })
+  const stagedArtifacts = (syncSummary as { artifacts?: Array<{ skfId: string; achievements: unknown[]; currentBelt: string }> }).artifacts ?? []
+  const artifacts = stagedArtifacts.map((artifact) => ({
+    skf_id: artifact.skfId,
+    current_belt: artifact.currentBelt,
+    achievements: artifact.achievements.map((achievement) => ({
+      ...(achievement as Record<string, unknown>),
+      sourcePublicationState: 'published',
+    })) as unknown[],
+  }))
 
-  if (published.type === 'tournament') {
-    revalidateTournamentSitePaths(published)
-  } else {
-    revalidateEventSitePaths(published)
+  const qualifyingOutcomes = sourceResults.filter((result) => {
+    const value = String(result.result || result.medal || '').toLowerCase()
+    return value.startsWith('pass') || Boolean(result.beltAwarded || result.promotion)
+  }).length
+  const isBeltExam = saved.type !== 'tournament'
+  const zeroPromotion = isBeltExam && sourceResults.length > 0 && qualifyingOutcomes === 0
+
+  if (artifacts.length === 0 && !zeroPromotion) {
+    await abortPublication({ operationId: operation.operationId, reason: 'no athlete outcomes produced' }).catch(() => undefined)
+    throw new AppError(
+      'PUBLICATION_UNAVAILABLE',
+      'No athlete outcomes were produced by the result sync. Publication was not applied.',
+      503
+    )
   }
 
+  return publishSavedEventThroughClaimedOperation(saved, session, syncSummary, artifacts, {
+    zeroPromotion,
+    operationId: operation.operationId,
+    resultsSignature,
+  })
+}
+
+/**
+ * Publication commit path (operation already claimed by caller).
+ */
+async function publishSavedEventThroughClaimedOperation(
+  saved: FeeTrackEvent,
+  session: FeeTrackSession,
+  syncSummary: unknown,
+  artifacts: Array<{ skf_id: string; achievements: unknown[]; current_belt: string }> = [],
+  options: { zeroPromotion?: boolean; operationId: string; resultsSignature: string }
+) {
+  const kind = saved.type === 'tournament' ? 'tournament' : 'event'
+  const committed = await publishEventResultsAtomically({
+    operationId: options.operationId,
+    kind,
+    expectedUpdatedAt: typeof saved.updatedAt === 'string' ? saved.updatedAt : undefined,
+    resultsSignature: options.resultsSignature,
+    athleteUpdates: artifacts,
+  })
+
+  if (!committed.available) {
+    await abortPublication({ operationId: options.operationId, reason: 'atomic publication unavailable' }).catch(() => undefined)
+    throw new AppError('PUBLICATION_UNAVAILABLE', 'Atomic publication is not available. Apply migration 064 before publishing.', 503)
+  }
+
+  if (!committed.committed) {
+    await abortPublication({ operationId: options.operationId, reason: committed.reason || 'commit refused' }).catch(() => undefined)
+    throw new AppError('CONFLICT', committed.reason || 'Publication could not be committed atomically.', 409)
+  }
+
+  await completePublication({ operationId: options.operationId }).catch(() => undefined)
+
+  const published = await getFeeTrackEvent(session, saved.id)
+  revalidateFeeTrackEventPaths(published)
   for (const skfId of collectParticipantSkfIds(published)) {
     revalidateAthleteSitePaths(skfId)
   }
 
-  return { success: true, data: { event: mapEventForFeeTrack(published), syncSummary } }
+  // Post-commit qualification application is recoverable/idempotent.
+  // The event+achievement publication is already atomically committed above.
+  // Mark as pending_recovery BEFORE applying so a crash after commit cannot
+  // leave an undiscoverable incomplete operation.
+  let promotionApply: { available: boolean; results: Array<{ attemptKey: string; applied: boolean; reason: string }> } | null = null
+  let promotionApplyError: string | null = null
+  let qualificationApplyState: 'complete' | 'pending_recovery' | 'not_applicable' = 'not_applicable'
+  if (published.type !== 'tournament') {
+    await setPublicationQualificationApplyState({
+      operationId: options.operationId,
+      state: 'pending_recovery',
+      error: 'qualification_apply_not_confirmed',
+      result: null,
+    }).catch(() => undefined)
+    try {
+      promotionApply = await applyGradingPromotionsForEvent(published.id)
+      const failed = (promotionApply?.results || []).filter((r) => !r.applied && r.reason !== 'already_applied' && r.reason !== 'no_pending_promotions')
+      if (promotionApply && promotionApply.available === false) {
+        promotionApplyError = 'promotion_application_unavailable'
+      } else if (failed.length > 0) {
+        promotionApplyError = `promotion_application_incomplete:${failed.map((f) => `${f.attemptKey}:${f.reason}`).join(',')}`
+      }
+    } catch (error) {
+      promotionApplyError = error instanceof Error ? error.message : 'promotion_application_failed'
+    }
+    qualificationApplyState = promotionApplyError ? 'pending_recovery' : 'complete'
+    await setPublicationQualificationApplyState({
+      operationId: options.operationId,
+      state: qualificationApplyState,
+      error: promotionApplyError,
+      result: promotionApply,
+    }).catch((error) => {
+      logger.warn('publication.qualification_state_persist_failed', { operationId: options.operationId, error: error instanceof Error ? error.message : String(error) })
+    })
+  } else {
+    await setPublicationQualificationApplyState({ operationId: options.operationId, state: 'not_applicable', error: null, result: null }).catch(() => undefined)
+  }
+
+  return {
+    success: true,
+    data: {
+      event: mapEventForFeeTrack(published),
+      syncSummary,
+      publicationMode: 'atomic' as const,
+      zeroPromotion: options.zeroPromotion === true,
+      publicationOperationId: options.operationId,
+      promotionApply,
+      promotionApplyError,
+      qualificationApplyState,
+      recoveryAction: promotionApplyError ? 'apply_grading_promotions_for_event' : null,
+    },
+  }
+}
+
+/**
+ * Retry-safe fallback used only when the publication operation table has not
+ * been applied. The response states this explicitly: a multi-step sequence is
+ * not an atomic publication.
+ */
+async function unpublishEventResultsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const event = await getFeeTrackEvent(session, body.eventId || body.id)
+  const updated = await updateEventResultsRecord(
+    event,
+    Array.isArray(event.results) ? event.results : [],
+    {
+      isPublished: true,
+      isResultsPublished: false,
+      resultsAppliedAt: '',
+    }
+  )
+
+  // Keep the achievements as history, but hide them from public routes until
+  // the event is republished. This deliberately does not downgrade a belt or
+  // delete any earned record.
+  await unpublishSyncedEventArtifacts(event.id)
+  revalidateFeeTrackEventPaths(updated)
+  for (const skfId of collectParticipantSkfIds(updated)) {
+    revalidateAthleteSitePaths(skfId)
+  }
+
+  return { success: true, data: { event: mapEventForFeeTrack(updated) } }
 }
 
 function revalidateFeeTrackEventPaths(event: FeeTrackEvent) {
@@ -2605,7 +3757,10 @@ function participantCertificateResults(
       photoUrl: resolvedProfilePhoto(participant),
       beltAwarded: promotedBelt,
       promotion: promotedBelt,
-      result: 'pass',
+      // Participation alone is not a pass. A certificate may still be issued
+      // for attendance, but it can never imply a qualification that was not
+      // recorded and approved.
+      result: 'participation',
       examiner: String(event.affiliatedBody || 'SKF Karate'),
     }
   })
@@ -2683,6 +3838,11 @@ async function prepareEventCertificateQrsFromFeeTrack(session: FeeTrackSession, 
   }
 }
 
+function isBeltExaminationEvent(event: FeeTrackEvent): boolean {
+  return String(event.type || '').trim().toLowerCase() === 'grading'
+    || String(event.type || '').trim().toLowerCase() === 'belt-exam'
+}
+
 function finalizationResultsForEvent(event: FeeTrackEvent, body: ActionBody) {
   if (Array.isArray(body.results) && body.results.length > 0) {
     return applyWorkflowAnnotationsToResults(body.results as FeeTrackEventResult[], body)
@@ -2693,6 +3853,12 @@ function finalizationResultsForEvent(event: FeeTrackEvent, body: ActionBody) {
   }
 
   if (body.fromParticipants === false) return []
+
+  // A belt examination has no "participant-only" outcome: pass or fail must
+  // be recorded explicitly. Synthesising participants here used to label every
+  // unrecorded attempt as a pass and award a qualification. Refuse instead;
+  // the caller receives the validation error below.
+  if (isBeltExaminationEvent(event)) return []
 
   return applyWorkflowAnnotationsToResults(
     participantCertificateResults(event, promotedBeltAssignmentsFromBody(body)),
@@ -2711,91 +3877,68 @@ async function finalizeEventWorkflowFromFeeTrack(session: FeeTrackSession, body:
     })
   }
 
-  const published = await updateEventResultsRecord(event, results, {
+  const examinationType = String(event.type || '').toLowerCase()
+  if (examinationType === 'grading' || examinationType === 'belt-exam') {
+    await assertExaminationPromotionsApproved(event.id, results)
+  }
+
+  // C2: claim publication protection before mutating the event/results.
+  const kind = event.type === 'tournament' ? 'tournament' : 'event'
+  const resultsSignature = publicationResultsSignature(results as unknown[])
+  await sweepStalePublications().catch(() => undefined)
+  const operation = await beginPublication({
+    kind,
+    eventId: event.id,
+    actorStaffId: session.user.id,
+    actorName: session.user.name,
+    idempotencyKey: publicationIdempotencyKey({ kind, eventId: event.id, resultsCount: results.length, payload: { signature: resultsSignature } }),
+  })
+  if (!operation.available || !operation.operationId) {
+    throw new AppError('PUBLICATION_UNAVAILABLE', 'Atomic publication is not available. Apply migrations 059 and 064 before publishing.', 503)
+  }
+  if (operation.blocked) {
+    throw new AppError('CONFLICT', 'Another publication operation is already in progress for this event.', 409)
+  }
+  await bindPublicationSignature({ operationId: operation.operationId, resultsSignature })
+
+  const saved = await updateEventResultsRecord(event, results, {
     status: 'completed',
-    isPublished: true,
-    isResultsPublished: true,
+    isResultsPublished: false,
     showInJourney: true,
-    resultsAppliedAt: new Date().toISOString(),
+    resultsAppliedAt: '',
   })
 
-  const syncSummary = published.type === 'tournament'
-    ? await syncTournamentResultsToAthletes(published as Parameters<typeof syncTournamentResultsToAthletes>[0])
-    : await syncStandaloneEventResultsToAthletes(published as Parameters<typeof syncStandaloneEventResultsToAthletes>[0])
+  const syncSummary = saved.type === 'tournament'
+    ? await syncTournamentResultsToAthletes(saved as Parameters<typeof syncTournamentResultsToAthletes>[0])
+    : await syncStandaloneEventResultsToAthletes(saved as Parameters<typeof syncStandaloneEventResultsToAthletes>[0])
 
-  let certificateSummary = null
-  const shouldHandleCertificates = body.certificates !== false && body.skipCertificates !== true
-  if (shouldHandleCertificates) {
-    const publishedResults = Array.isArray(published.results) ? published.results : results
-    certificateSummary = await prepareEventCertificates(published, publishedResults)
+  const stagedArtifacts = (syncSummary as { artifacts?: Array<{ skfId: string; achievements: unknown[]; currentBelt: string }> }).artifacts ?? []
+  const artifacts = stagedArtifacts.map((artifact) => ({
+    skf_id: artifact.skfId,
+    current_belt: artifact.currentBelt,
+    achievements: artifact.achievements.map((achievement) => ({
+      ...(achievement as Record<string, unknown>),
+      sourcePublicationState: 'published',
+    })) as unknown[],
+  }))
 
-    const assignments = certificateNumberAssignmentsFromBody(body)
-    if (assignments.length > 0) {
-      certificateSummary = await assignEventCertificateNumbers(published, assignments)
-    }
+  const qualifyingOutcomes = results.filter((result) => {
+    const value = String(result.result || result.medal || '').toLowerCase()
+    return value.startsWith('pass') || Boolean(result.beltAwarded || result.promotion)
+  }).length
+  const isBeltExam = saved.type !== 'tournament'
+  const zeroPromotion = isBeltExam && results.length > 0 && qualifyingOutcomes === 0
 
-    const shouldPublishCertificates = body.publishCertificates !== false &&
-      body.issueCertificates !== false &&
-      body.publishCertificate !== false
-
-    if (shouldPublishCertificates) {
-      certificateSummary = await publishEventCertificates({
-        event: published,
-        results: publishedResults,
-        publishedBy: session.user.name || session.user.id || 'FeeTrack',
-      })
-    }
+  if (artifacts.length === 0 && !zeroPromotion) {
+    await abortPublication({ operationId: operation.operationId, reason: 'no athlete outcomes produced' }).catch(() => undefined)
+    throw new AppError('PUBLICATION_UNAVAILABLE', 'No athlete outcomes were produced by the result sync. Publication was not applied.', 503)
   }
 
-  const affectedSkfIds = new Set([
-    ...Array.from(collectParticipantSkfIds(published)),
-    ...results
-      .map((result) => normaliseSkfId(String(result.skfId || '')))
-      .filter(Boolean),
-  ])
-
-  for (const skfId of affectedSkfIds) {
-    revalidateAthleteSitePaths(skfId)
-  }
-  revalidateFeeTrackEventPaths(published)
-  revalidatePath('/verify')
-  revalidateTag('certificates', 'max')
-
-  return {
-    success: true,
-    data: {
-      event: mapEventForFeeTrack(published),
-      syncSummary,
-      certificateSummary,
-    },
-  }
-}
-
-async function getEventCertificatesFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
-  const event = await getFeeTrackEvent(session, body.eventId || body.id)
-  const certificateSummary = await listEventCertificates(event)
-
-  return {
-    success: true,
-    data: {
-      event: mapEventForFeeTrack(event),
-      certificateSummary,
-    },
-  }
-}
-
-async function prepareEventCertificatesFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
-  assertEventWrite(session)
-  const event = await eventForCertificateWorkflow(session, body)
-  const certificateSummary = await prepareEventCertificates(event, Array.isArray(event.results) ? event.results : [])
-
-  return {
-    success: true,
-    data: {
-      event: mapEventForFeeTrack(event),
-      certificateSummary,
-    },
-  }
+  return publishSavedEventThroughClaimedOperation(saved, session, syncSummary, artifacts, {
+    zeroPromotion,
+    operationId: operation.operationId,
+    resultsSignature,
+  })
 }
 
 async function publishEventCertificatesFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
@@ -3050,6 +4193,55 @@ async function updateShopOrderStatusFromFeeTrack(session: FeeTrackSession, body:
   if (!orderId) throw new ValidationError({ orderId: ['Order ID is required.'] })
   if (!status) throw new ValidationError({ status: ['Order status is required.'] })
 
+  // Cancellation is a financial event, not a status label. It must restore the
+  // reserved stock and any redeemed reward points exactly once, and write
+  // durable evidence. Calling the cancel transaction first means a failure can
+  // never leave an order marked cancelled while the customer's points or stock
+  // are still held.
+  if (status.toLowerCase() === 'cancelled' || status.toLowerCase() === 'canceled') {
+    const cancellation = await cancelShopOrder(orderId, {
+      reason: String(body.reason || '').trim() || 'Cancelled from FeeTrack',
+      actorKey: `staff:${session.user.id || session.user.name || 'feetrack'}`,
+    })
+
+    if (!cancellation.available) {
+      throw new ApiError(
+        503,
+        'Cancellation is temporarily unavailable because the reversal transaction is not deployed. The order was not changed.'
+      )
+    }
+
+    if (!cancellation.cancelled) {
+      if (cancellation.reason === 'unknown_order') throw new NotFoundError('Shop order')
+      if (cancellation.terminalRefused) {
+        throw new ApiError(
+          409,
+          'The order has already been delivered/completed and cannot be cancelled.'
+        )
+      }
+      throw new ApiError(409, `The order could not be cancelled (${cancellation.reason || 'reversal_failed'}).`)
+    }
+
+    const order = await getShopOrderById(orderId)
+    if (!order) throw new NotFoundError('Shop order')
+
+    revalidateShopPaths()
+    return {
+      success: true,
+      data: {
+        order,
+        cancellation: {
+          pointsRestored: cancellation.pointsRestored,
+          stockRestored: cancellation.stockRestored,
+          debitEvidencePresent: cancellation.debitEvidencePresent,
+          stockEvidencePresent: cancellation.stockEvidencePresent,
+          unresolvedReason: cancellation.unresolvedReason ?? null,
+          reason: cancellation.reason ?? null,
+        },
+      },
+    }
+  }
+
   const order = await updateShopOrderStatus(orderId, status)
   if (!order) throw new NotFoundError('Shop order')
 
@@ -3129,11 +4321,30 @@ async function savePushSubscription(session: FeeTrackSession, body: ActionBody) 
 async function handleAction(body: ActionBody) {
   if (body.action === 'login') return login(body)
 
-  const session = assertStaff(body)
+  const session = await assertStaff(body)
 
   switch (body.action) {
     case 'get_students':
       return getStudents(session, body)
+    case 'find_student':
+      return findStudent(session, body)
+    case 'update_student_profile':
+      return updateStudentProfile(session, body)
+    case 'list_student_branches':
+      return { success: true, data: { branches: authorizedBranches(session) } }
+    case 'search_students':
+      return { success: true, data: await searchStudents(session, body) }
+    case 'get_student_profile':
+      return { success: true, data: await getStudentProfile(session, body) }
+    case 'get_student_finance':
+      return { success: true, data: await getStudentFinance(session, body) }
+    case 'get_student_sporting':
+      return { success: true, data: await getStudentSporting(session, body) }
+
+    case 'get_student_journey':
+      return { success: true, data: await getStudentSporting(session, body) }
+    case 'get_student_documents':
+      return { success: true, data: await getStudentDocuments(session, body) }
     case 'mark_paid':
       return markPaid(session, body)
     case 'mark_paid_with_credit':
@@ -3156,8 +4367,50 @@ async function handleAction(body: ActionBody) {
       return createManualStudentFee(session, body)
     case 'edit_monthly_fee':
       return editMonthlyFee(session, body)
+    case 'list_nominations':
+      return listNominationsFromFeeTrack(session, body)
+    case 'create_nomination':
+      return createNominationFromFeeTrack(session, body)
+    case 'review_nomination':
+      return reviewNominationFromFeeTrack(session, body)
+    case 'withdraw_nomination':
+      return withdrawNominationFromFeeTrack(session, body)
     case 'get_exam_months':
       return { success: true, data: await FeeOperationsService.getExamMonths(session) }
+    case 'list_grading_attempts':
+      return listGradingAttemptsFromFeeTrack(session, body)
+    case 'record_grading_attempt':
+      return recordGradingAttemptFromFeeTrack(session, body)
+    case 'approve_grading_promotion':
+      return approveGradingPromotionFromFeeTrack(session, body)
+    case 'get_grading_promotion_state':
+      return gradingPromotionStateFromFeeTrack(session, body)
+
+    case 'apply_grading_promotions_for_event':
+      return applyGradingPromotionsForEventFromFeeTrack(session, body)
+    case 'list_qualification_recovery': {
+      assertEventWrite(session)
+      const queue = await getQualificationRecoveryQueue()
+      const scope = sessionBranchScope(session)
+
+      // Explicit global authority sees the whole durable queue.
+      if (isExplicitGlobalScope(scope)) {
+        return { success: true, data: queue }
+      }
+
+      // A missing, blank or malformed scope must never become global access.
+      // Deny discovery outright rather than leaking or silently blanking rows.
+      if (!normalizeKey(scope)) {
+        throw new AuthorizationError(
+          'A valid branch scope is required to view qualification recovery.'
+        )
+      }
+
+      // Scoped staff see only events that resolve to their own branch. An
+      // event with no resolvable branch is never visible to a scoped account.
+      const rows = queue.rows.filter((row) => canAccessBranch(session, row.branch))
+      return { success: true, data: { available: queue.available, rows, scoped: true } }
+    }
     case 'set_exam_month':
       if (typeof body.year !== 'number' || typeof body.month !== 'string') {
         throw new ValidationError({ year: ['Year and month are required'] })
@@ -3241,6 +4494,10 @@ async function handleAction(body: ActionBody) {
       return searchEventAthletes(session, body)
     case 'assign_event_student':
       return assignEventStudent(session, body)
+    case 'upsert_event_registration':
+      return upsertEventRegistration(session, body)
+    case 'bulk_update_event_registrations':
+      return bulkUpdateEventRegistrations(session, body)
     case 'sync_belt_exam_participants':
       return syncEligibleBeltExamParticipants(session, body)
     case 'remove_event_student':
@@ -3249,6 +4506,8 @@ async function handleAction(body: ActionBody) {
       return saveEventResultsFromFeeTrack(session, body)
     case 'publish_event_results':
       return publishEventResultsFromFeeTrack(session, body)
+    case 'unpublish_event_results':
+      return unpublishEventResultsFromFeeTrack(session, body)
     case 'finalize_event_workflow':
     case 'finalize_event_results':
     case 'publish_event_workflow':
@@ -3256,10 +4515,6 @@ async function handleAction(body: ActionBody) {
     case 'prepare_event_certificate_qrs':
     case 'generate_event_certificate_qrs':
       return prepareEventCertificateQrsFromFeeTrack(session, body)
-    case 'get_event_certificates':
-      return getEventCertificatesFromFeeTrack(session, body)
-    case 'prepare_event_certificates':
-      return prepareEventCertificatesFromFeeTrack(session, body)
     case 'publish_event_certificates':
       return publishEventCertificatesFromFeeTrack(session, body)
     case 'get_event_collections':
@@ -3331,7 +4586,18 @@ export async function POST(request: Request) {
     assertApiKey(request)
     rateLimitHeaders = await applyIntegrationRateLimit(request)
     body = await readActionBody(request)
-    return json(await handleAction(body), 200, rateLimitHeaders)
+    const result = await handleAction(body)
+    // A handler may return a ready Response when it needs a specific status
+    // (for example a rejected grading approval). Wrapping that Response in
+    // `json()` would serialise it as `{}` with status 200, so pass it through
+    // unchanged apart from the integration's cache/rate-limit headers.
+    if (result instanceof Response) {
+      for (const [name, value] of new Headers(rateLimitHeaders)) {
+        if (!result.headers.has(name)) result.headers.set(name, value)
+      }
+      return result
+    }
+    return json(result, 200, rateLimitHeaders)
   } catch (error) {
     if (error instanceof AppError) {
       const payload = {

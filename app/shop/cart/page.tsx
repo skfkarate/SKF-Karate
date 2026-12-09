@@ -174,7 +174,7 @@ export default function CartPage() {
                         {/* Cart Items */}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '3rem', marginTop: '1rem' }}>
                             {cart.map(item => (
-                                <div key={item.variantId} className="shop-cart-item">
+                                <div key={`${item.productId}:${item.variantId}`} className="shop-cart-item">
                                     <div className="shop-cart-item-image">
 	                                        <Image src={item.image || SHOP_IMAGE_FALLBACK} alt={item.name} fill sizes="96px" style={{ objectFit: 'cover' }} />
                                     </div>
@@ -191,13 +191,13 @@ export default function CartPage() {
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                                                 <div style={{ display: 'flex', border: '1px solid rgba(255,255,255,0.2)', borderRadius: '50px', overflow: 'hidden' }}>
-                                                    <button onClick={() => updateQuantity(item.variantId, Math.max(1, item.quantity - 1))} style={{ background: 'none', border: 'none', color: '#fff', padding: '0.5rem 1rem', cursor: 'pointer', fontSize: '1.1rem' }}>−</button>
+                                                    <button onClick={() => updateQuantity(item.productId, item.variantId, Math.max(1, item.quantity - 1))} style={{ background: 'none', border: 'none', color: '#fff', padding: '0.5rem 1rem', cursor: 'pointer', fontSize: '1.1rem' }}>−</button>
                                                     <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: '30px', fontSize: '0.9rem', fontWeight: 600 }}>{item.quantity}</span>
-                                                    <button onClick={() => updateQuantity(item.variantId, item.quantity + 1)} style={{ background: 'none', border: 'none', color: '#fff', padding: '0.5rem 1rem', cursor: 'pointer', fontSize: '1.1rem' }}>+</button>
+                                                    <button onClick={() => updateQuantity(item.productId, item.variantId, item.quantity + 1)} style={{ background: 'none', border: 'none', color: '#fff', padding: '0.5rem 1rem', cursor: 'pointer', fontSize: '1.1rem' }}>+</button>
                                                 </div>
                                             </div>
 
-                                            <button onClick={() => removeFromCart(item.variantId)} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.4)', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '1px', textDecoration: 'underline' }}>
+                                            <button onClick={() => removeFromCart(item.productId, item.variantId)} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.4)', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '1px', textDecoration: 'underline' }}>
                                                 <Trash2 size={14} /> Remove
                                             </button>
                                         </div>

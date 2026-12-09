@@ -1,28 +1,60 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
 import { Award, DatabaseBackup, Fingerprint, LoaderCircle, Search, ShieldCheck, Settings, X } from 'lucide-react'
 import './verify.css'
 
 export default function CertificateSearchPage() {
+    const router = useRouter()
     const [query, setQuery] = useState('')
     const [isLoading, setIsLoading] = useState(false)
     const [maintenance, setMaintenance] = useState(false)
+    const [error, setError] = useState('')
 
     async function handleSearch(e: FormEvent<HTMLFormElement>) {
         e.preventDefault()
         const lookup = query.trim()
-        if (!lookup) return
+        if (!lookup || isLoading) return
 
         setIsLoading(true)
         setMaintenance(false)
+        setError('')
 
-        // Simulate scanning network request for dramatic effect
-        await new Promise(resolve => setTimeout(resolve, 1500))
-        
-        // Show maintenance state
-        setMaintenance(true)
-        setIsLoading(false)
+        try {
+            const response = await fetch(
+                `/api/certificates/search?id=${encodeURIComponent(lookup)}`,
+                { headers: { Accept: 'application/json' }, cache: 'no-store' }
+            )
+            const payload = await response.json().catch(() => null)
+
+            if (response.status === 503) {
+                // Registry disabled by an operator — keep the maintenance panel.
+                setMaintenance(true)
+                return
+            }
+
+            if (!response.ok) {
+                setError(
+                    response.status === 404
+                        ? 'No published certificate matches that number or code.'
+                        : 'Certificate lookup failed. Please try again.'
+                )
+                return
+            }
+
+            const target = payload?.verificationCode || payload?.certificateNumber
+            if (!target) {
+                setError('No published certificate matches that number or code.')
+                return
+            }
+
+            router.push(`/verify/c/${encodeURIComponent(target)}`)
+        } catch {
+            setError('Certificate lookup failed. Please check your connection and try again.')
+        } finally {
+            setIsLoading(false)
+        }
     }
 
     return (
@@ -82,6 +114,20 @@ export default function CertificateSearchPage() {
                         </button>
                     </div>
                 </form>
+
+                {error ? (
+                    <p
+                        role="alert"
+                        style={{
+                            marginTop: '1rem',
+                            textAlign: 'center',
+                            color: '#fca5a5',
+                            fontSize: '0.95rem',
+                        }}
+                    >
+                        {error}
+                    </p>
+                ) : null}
 
                 {/* ═══════ MAINTENANCE POPUP ═══════ */}
                 {maintenance && (

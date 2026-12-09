@@ -291,6 +291,21 @@ const studentOverrideSchema = z.object({
   reason: z.string().trim().max(300).optional(),
 })
 
+/**
+ * Authoritative per-participation pricing (migration 080).
+ *
+ * `kata` / `kumite` / `both` / `kataTeam` / `kumiteTeam` are the actual
+ * sporting categories a student registers for. Only provided keys are
+ * authoritative; a missing key falls through to the next pricing dimension.
+ */
+export const participationPriceSchema = z.object({
+  kata: z.coerce.number().min(0).max(1000000).optional(),
+  kumite: z.coerce.number().min(0).max(1000000).optional(),
+  both: z.coerce.number().min(0).max(1000000).optional(),
+  kataTeam: z.coerce.number().min(0).max(1000000).optional(),
+  kumiteTeam: z.coerce.number().min(0).max(1000000).optional(),
+}).partial().strict()
+
 export const eventFeeConfigSchema = z.object({
   eventId: z.string().trim().min(1).max(120),
   feeCategory: eventFeeCategorySchema.default('event'),
@@ -303,14 +318,32 @@ export const eventFeeConfigSchema = z.object({
   branchPrices: branchPriceSchema.default({}),
   beltPrices: branchPriceSchema.default({}),
   branchBeltPrices: z.record(z.string().trim().min(1).max(220), z.coerce.number().min(0).max(1000000)).default({}),
+  participationPrices: participationPriceSchema.optional().default({}),
   studentOverrides: z.array(studentOverrideSchema).max(500).default([]),
   notes: z.string().trim().max(1000).optional(),
   status: z.enum(['draft', 'active', 'paused', 'settled']).default('active'),
 })
 
+/**
+ * Preview receives only the fields the caller wants to override. Zod's
+ * `.partial()` still executes field defaults, which would replace stored
+ * targeting/pricing values with schema defaults (for example resetting
+ * `participants_only` to `branch_and_eligibility`) and make the preview
+ * disagree with generation. Strip defaults so mergeConfig sees only what the
+ * caller actually supplied.
+ */
+const eventFeePreviewConfigSchema = z.object(
+  Object.fromEntries(
+    Object.entries(eventFeeConfigSchema.shape).map(([key, schema]) => [
+      key,
+      schema instanceof z.ZodDefault ? schema.removeDefault().optional() : schema.optional(),
+    ])
+  )
+) as unknown as z.ZodType<Partial<EventFeeConfigInput>>
+
 export const eventFeePreviewSchema = z.object({
   eventId: z.string().trim().min(1).max(120),
-  config: eventFeeConfigSchema.partial().optional(),
+  config: eventFeePreviewConfigSchema.optional(),
 })
 
 export const eventFeeGenerateSchema = z.object({

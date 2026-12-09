@@ -105,13 +105,14 @@ function DojoLoginInner({ fallbackCallbackUrl }) {
             <span className="dojo-login__brand-text">SKF Karate</span>
           </motion.div>
 
+          <p className="dojo-login__eyebrow">Student &amp; parent access</p>
           <motion.h1
             className="dojo-login__title"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.4, duration: 0.6 }}
           >
-            ATHLETE<br />PORTAL.
+            Athlete<br />Portal
           </motion.h1>
           <motion.p
             className="dojo-login__subtitle"
@@ -119,7 +120,7 @@ function DojoLoginInner({ fallbackCallbackUrl }) {
             animate={{ opacity: 1 }}
             transition={{ delay: 0.6 }}
           >
-            Authenticate your identity to continue.
+            Sign in to view your profile, training, events, fees and certificates.
           </motion.p>
         </div>
 
@@ -134,15 +135,18 @@ function DojoLoginInner({ fallbackCallbackUrl }) {
               type="text"
               id="skfId"
               className="dojo-input"
-              placeholder="SKFXXXXXXX"
+              placeholder=" "
               value={skfId}
               onChange={handleSkfIdChange}
               autoCapitalize="characters"
               autoComplete="username"
               spellCheck={false}
+              inputMode="text"
+              aria-describedby="skfId-help"
               required
             />
             <label htmlFor="skfId">SKF ID</label>
+            <p id="skfId-help" className="dojo-input-help">Example: SKF25MP001</p>
           </motion.div>
 
           <motion.div
@@ -155,12 +159,16 @@ function DojoLoginInner({ fallbackCallbackUrl }) {
               type="text"
               id="dob"
               className="dojo-input"
-              placeholder="DD-MM-YYYY"
+              placeholder=" "
               value={dob}
               onChange={handleDobChange}
+              inputMode="numeric"
+              autoComplete="bday"
+              aria-describedby="dob-help"
               required
             />
-            <label htmlFor="dob">Date of Birth</label>
+            <label htmlFor="dob">Date of birth</label>
+            <p id="dob-help" className="dojo-input-help">Format: DD-MM-YYYY</p>
           </motion.div>
 
           <motion.button
@@ -173,10 +181,11 @@ function DojoLoginInner({ fallbackCallbackUrl }) {
           >
             {loading ? (
               <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
-                <FaSpinner className="spin" /> Authenticating...
+                <FaSpinner className="spin" aria-hidden="true" /> Signing in...
               </span>
-            ) : 'Access Portal'}
+            ) : 'Sign in to portal'}
           </motion.button>
+          <p className="dojo-login__support">Need help? Contact your branch instructor or SKF support.</p>
         </form>
 
         <AnimatePresence>

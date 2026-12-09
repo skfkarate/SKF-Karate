@@ -3,6 +3,9 @@ import path from 'node:path'
 
 import {
   getAthleteFallbackProfilePhoto,
+  isDirectStoragePhotoUrl,
+  isLocalPublicAssetPhotoUrl,
+  profilePhotoStoragePath,
   type ProfilePhotoSource,
 } from '@/lib/profile-photos'
 import { normaliseSkfId } from '@/lib/utils/registration'
@@ -53,11 +56,42 @@ export function getLocalProfilePhotoFile(skfId: string | null | undefined): Loca
   return null
 }
 
+/**
+ * Server-side equivalent of `resolveAthleteProfilePhoto`.
+ *
+ * A direct Supabase Storage object URL is never emitted into a page: it would
+ * bypass the consent gate in `/api/profile-photos/[skfId]` and could not be
+ * revoked when consent is withdrawn. Stored photos are resolved through that
+ * route, which re-checks public eligibility, active status and photo consent on
+ * every request.
+ */
 export function resolveServerAthleteProfilePhoto(source: ProfilePhotoSource) {
   const explicitPhotoUrl = String(source.photoUrl || '').trim()
-  if (explicitPhotoUrl && !explicitPhotoUrl.includes('/no-profile/')) return explicitPhotoUrl
+  const hasStoredPhoto = Boolean(explicitPhotoUrl) && !explicitPhotoUrl.includes('/no-profile/')
 
+  const isStoredPhotoObject = hasStoredPhoto
+    && (isDirectStoragePhotoUrl(explicitPhotoUrl) || profilePhotoStoragePath(explicitPhotoUrl) !== '')
+
+  if (hasStoredPhoto && !isStoredPhotoObject) {
+    // Allow explicitly approved same-origin public assets. Arbitrary external
+    // and protocol-relative URLs are not allowed for athlete photos.
+    if (isLocalPublicAssetPhotoUrl(explicitPhotoUrl)) return explicitPhotoUrl
+    return getAthleteFallbackProfilePhoto(source.gender)
+  }
+
+  const normalizedSkfId = normalizePhotoSkfId(source.skfId)
+
+  // A stored photo is served through the consent-aware route. The route itself
+  // decides between the local copy, private storage and the generic fallback.
+  // Returning the fallback here just because no local file exists would
+  // silently hide a perfectly valid private storage photo.
   const photoFile = getLocalProfilePhotoFile(source.skfId)
+  const hasRenderableStoredPhoto = isStoredPhotoObject || Boolean(photoFile)
+
+  if (normalizedSkfId && hasRenderableStoredPhoto) {
+    return `/api/profile-photos/${encodeURIComponent(normalizedSkfId)}`
+  }
+
   return photoFile
     ? `/api/profile-photos/${encodeURIComponent(photoFile.skfId)}`
     : getAthleteFallbackProfilePhoto(source.gender)

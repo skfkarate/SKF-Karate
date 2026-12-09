@@ -3,6 +3,7 @@ import type { Session } from 'next-auth'
 
 import { ReceiptDocument } from '@/lib/receipts/ReceiptDocument'
 import type { AuthUser } from '@/lib/server/auth/staff'
+import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { AppError, AuthenticationError, AuthorizationError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 import { timingSafeStringEqual } from '@/src/server/lib/security'
@@ -32,22 +33,14 @@ function assertApiKey(request: Request) {
   }
 }
 
-function readStaff(request: Request): AuthUser {
-  const encoded = request.headers.get('x-feetrack-staff')
-  if (!encoded) throw new AuthenticationError('FeeTrack staff session is required.')
-
-  try {
-    const json = Buffer.from(encoded, 'base64url').toString('utf8')
-    const staff = JSON.parse(json) as AuthUser
-    if (!staff.id || !staff.role) throw new Error('Invalid staff')
-    if (!FeeOperationsService.roles.includes(staff.role)) {
-      throw new AuthorizationError('This staff account cannot access FeeTrack receipts.')
-    }
-    return staff
-  } catch (error) {
-    if (error instanceof AppError) throw error
-    throw new AuthenticationError('Invalid FeeTrack staff session.')
+async function readStaff(request: Request): Promise<AuthUser> {
+  const token = request.headers.get('x-feetrack-staff-token')
+  const staff = await resolveFeeTrackStaffToken(token)
+  if (!staff?.id || !staff.role) throw new AuthenticationError('FeeTrack staff session is required.')
+  if (!FeeOperationsService.roles.includes(staff.role)) {
+    throw new AuthorizationError('This staff account cannot access FeeTrack receipts.')
   }
+  return staff
 }
 
 function sessionFromStaff(staff: AuthUser): FeeTrackSession {
@@ -57,7 +50,8 @@ function sessionFromStaff(staff: AuthUser): FeeTrackSession {
       id: staff.id,
       name: staff.name || staff.id,
       role: staff.role,
-      branchScope: staff.branchScope || 'all',
+      // Preserve explicit scope only; missing/blank scope must not become global.
+      branchScope: staff.branchScope ?? '',
     },
   } as FeeTrackSession
 }
@@ -90,7 +84,7 @@ export async function GET(
 ) {
   try {
     assertApiKey(request)
-    const staff = readStaff(request)
+    const staff = await readStaff(request)
     const params = await Promise.resolve(context.params)
     const receiptId = String(params.receiptId || '').trim()
     if (!receiptId) {

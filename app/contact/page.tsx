@@ -19,7 +19,7 @@ const FAQS = [
     { q: "Do I need any prior martial arts experience?", a: "Not at all. Our beginner batches are designed specifically for zero-experience individuals of all ages." },
     { q: "What are the training fees?", a: "Fees vary slightly by branch and program (group vs personal training). Please book a free trial and our Sensei will discuss the structure during your visit." },
     { q: "What gear do I need for the first class?", a: "Just comfortable athletic wear (track pants and a t-shirt). Once enrolled, you will need to purchase the official SKF Karate Gi." },
-    { q: "Are the certificates valid globally?", a: "Yes. As a World Karate Federation (WKF) affiliated academy, our black belt grading and tournament certificates carry immense global recognition." },
+    { q: "Are the certificates valid globally?", a: "SKF records belt gradings and tournament results in each student's digital profile. Certificates issued by SKF can be checked through the certificate verification page." },
 ]
 
 type ContactStatus = 'idle' | 'loading' | 'success' | 'error'

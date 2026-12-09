@@ -1,5 +1,7 @@
 import type { Athlete, Achievement } from '@/data/types'
 
+import { filterPublicAchievements } from './athlete-achievements'
+
 export const CERTIFICATE_TYPES = {
   BELT: "belt",
   PORTFOLIO: "portfolio",
@@ -42,7 +44,7 @@ export function buildBeltCertificatePayload(athlete: Athlete, gradingAchievement
 }
 
 export function buildAchievementPortfolioPayload(athlete: Athlete, rankingEntry: { totalPoints?: number; overallRank?: number } | null = null) {
-  const achievements = athlete.achievements || []
+  const achievements = filterPublicAchievements(athlete.achievements)
 
   return {
     type: CERTIFICATE_TYPES.PORTFOLIO,
@@ -63,7 +65,7 @@ export function buildAchievementPortfolioPayload(athlete: Athlete, rankingEntry:
 }
 
 export function getCertificateAvailability(athlete: Athlete) {
-  const achievements = athlete.achievements || []
+  const achievements = filterPublicAchievements(athlete.achievements)
   const latestGrading = [...achievements]
     .filter((achievement) => achievement.type === "belt-grading")
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0]
