@@ -69,7 +69,7 @@ export async function GET(request: Request) {
     return new Response(upstream.body, {
       status: 200,
       headers: {
-        'Cache-Control': 'public, max-age=3600',
+        'Cache-Control': 'private, no-store',
         'Content-Type': upstream.headers.get('Content-Type') || 'image/jpeg',
         'X-Content-Type-Options': 'nosniff',
       },
