@@ -85,6 +85,7 @@ type SpecialDayRecord = Record<string, unknown> & {
 }
 
 type SpecialDayReminder = {
+  fromDatabase: boolean
   name: string
   dateKey: string
   daysUntil: number
@@ -353,6 +354,7 @@ function inferHolidayRequirement(record: SpecialDayRecord) {
 
 function mapSpecialDay(record: SpecialDayRecord, dateKey: string, todayKey: string): SpecialDayReminder {
   return {
+    fromDatabase: Boolean(record.id),
     name: String(record.name || 'Special Day').trim(),
     dateKey,
     daysUntil: daysBetween(todayKey, dateKey),
@@ -547,7 +549,7 @@ export async function sendDailyReminders({ requestId }: { requestId?: string } =
     getNextMonthSpecialDays(todayKey),
   ])
 
-  await sendTeamScheduledPush(todayKey, birthdays).catch(error => logger.warn('team.scheduled_push_failed', { error }))
+  await sendTeamScheduledPush(todayKey, birthdays, specialDays).catch(error => logger.warn('team.scheduled_push_failed', { error }))
 
   const dueCount = birthdays.length + specialDays.length + (nextMonthSpecialDays.length ? 1 : 0)
 

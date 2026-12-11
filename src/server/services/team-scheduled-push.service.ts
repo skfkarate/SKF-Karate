@@ -5,12 +5,33 @@ import { sendFeeTrackPushNotification } from './feetrack-push.service'
 type Birthday = { branch: string; dateKey: string; daysUntil: number }
 
 /** Runs inside the existing authenticated daily reminder job at 09:00 IST. */
-export async function sendTeamScheduledPush(today: string, birthdays: Birthday[]) {
+export async function sendTeamScheduledPush(
+  today: string,
+  birthdays: Birthday[],
+  posters: Array<{
+    fromDatabase: boolean
+    poster: string
+    daysUntil: number
+    dateKey: string
+    name: string
+  }> = []
+) {
   if (process.env.FEETRACK_TEAM_PUSH_ROLLOUT !== 'enabled') return
   const date = new Date(today + 'T00:00:00Z')
   const year = date.getUTCFullYear()
   const month = date.getUTCMonth()
   const day = date.getUTCDate()
+  for (const poster of posters.filter(
+    (item) => item.fromDatabase && item.poster.startsWith('Yes') && item.daysUntil <= 1
+  )) {
+    await sendFeeTrackPushNotification({
+      title: 'Team SKF',
+      body: 'A scheduled poster is ready for review.',
+      category: 'events',
+      url: '/notification-timeline',
+      tag: 'poster-' + poster.dateKey + '-' + poster.name + '-' + today,
+    })
+  }
   const branches = new Set(birthdays.filter((b) => b.daysUntil === 0).map((b) => b.branch))
   for (const branch of branches) {
     await sendFeeTrackPushNotification({
@@ -62,7 +83,25 @@ export async function sendTeamScheduledPush(today: string, birthdays: Birthday[]
   }
   const tomorrow = new Date(date.getTime() + 86400000).toISOString().slice(0, 10)
   for (const event of await getAllEventsAdminLive()) {
-    if (event.date?.slice(0, 10) !== tomorrow || /cancel|archiv/i.test(event.status || '')) continue
+    if (/cancel|archiv|draft/i.test(event.status || '')) continue
+    const eventDay = event.date?.slice(0, 10)
+    const yesterday = new Date(date.getTime() - 86400000).toISOString().slice(0, 10)
+    const hasResults = Boolean(event.results?.length)
+    const attended = event.participants?.some(
+      (participant) =>
+        'registrationAttendance' in participant && participant.registrationAttendance === 'present'
+    )
+    if (eventDay === yesterday && !event.isResultsPublished && (hasResults || attended)) {
+      await sendFeeTrackPushNotification({
+        title: 'Team SKF',
+        body: 'Event results are awaiting review.',
+        category: 'events',
+        branch: 'hostingBranch' in event ? event.hostingBranch || undefined : undefined,
+        url: '/events?event=' + encodeURIComponent(event.id) + '&view=results',
+        tag: 'results-' + event.id + '-' + today,
+      })
+    }
+    if (eventDay !== tomorrow) continue
     await sendFeeTrackPushNotification({
       title: 'Team SKF',
       body: 'An academy event is scheduled for tomorrow.',
