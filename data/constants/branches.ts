@@ -56,3 +56,11 @@ export function isExternallyManagedPortalPath(pathname: string): boolean {
   const normalized = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname
   return (EXTERNALLY_MANAGED_PORTAL_HREFS as readonly string[]).includes(normalized)
 }
+
+/** Resolve supported stored names and slugs without widening authorization. */
+export function canonicalBranchSlug(value: string) {
+  const key = normalizeBranchKey(value)
+  if (['mp','mpsc','mpsportsclub'].includes(key)) return 'mp-sports-club'
+  return (Object.entries(BRANCH_LABELS) as Array<[BranchSlug,string]>)
+    .find(([slug,label]) => normalizeBranchKey(slug) === key || normalizeBranchKey(label) === key)?.[0] || ''
+}

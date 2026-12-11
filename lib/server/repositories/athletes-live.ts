@@ -34,6 +34,7 @@ type AthleteRecord = {
   currentBelt: string
   joinDate: string
   status: string
+  admissionPending?: boolean
   parentName: string
   phone: string
   email: string
@@ -68,6 +69,7 @@ type AthleteDatabaseRow = {
   current_belt?: string | null
   join_date?: string | null
   status?: string | null
+  admission_pending?: boolean
   parent_name?: string | null
   phone?: string | null
   email?: string | null
@@ -183,6 +185,7 @@ function mapAthleteRowToRecord(row: AthleteDatabaseRow): AthleteRecord {
     currentBelt: normalizedLowerText(row.current_belt, 'white'),
     joinDate,
     status: normalizedLowerText(row.status, 'active'),
+    admissionPending: row.admission_pending === true,
     parentName: normalizedText(row.parent_name),
     phone: normalizedText(row.phone),
     email: normalizedText(row.email),
@@ -453,13 +456,13 @@ const getAthleteDataset = cache(async function getAthleteDataset(): Promise<Athl
   }
 
   try {
-    return await readAllAthletesFromDatabase()
+    return (await readAllAthletesFromDatabase()).filter(athlete => !athlete.admissionPending)
   } catch (error) {
     if (isPgrst303(error)) {
       logger.warn('athletes_live.pgrst303_retry', { error })
       await sleep(PGRST303_RETRY_MS)
       try {
-        return await readAllAthletesFromDatabase()
+        return (await readAllAthletesFromDatabase()).filter(athlete => !athlete.admissionPending)
       } catch (retryError) {
         logger.warn('athletes_live.local_fallback_retry_failed', { error: retryError })
       }
@@ -523,7 +526,7 @@ function handleAthleteWriteError(error: DatabaseWriteError): never {
 }
 
 export async function getAllAthletesLive() {
-  return cloneAthleteData(await getAthleteDataset())
+  return cloneAthleteData((await getAthleteDataset()).filter(athlete => !athlete.admissionPending))
 }
 
 async function findAthleteByColumn(column: string, lookupCandidates: string[]) {
@@ -777,7 +780,7 @@ export async function getAthleteRankLive(athleteId: string) {
   }
 }
 
-export async function createAthleteLive(input: AthleteInput) {
+export async function createAthleteLive(input: AthleteInput, admissionId?: string) {
   if (!isSupabaseReady()) {
     throw new ApiError(503, 'Athlete database is not available.')
   }
@@ -801,6 +804,14 @@ export async function createAthleteLive(input: AthleteInput) {
     joinDate,
     skfId,
   })
+
+  if (admissionId) {
+    const {data,error} = await supabaseAdmin.rpc('create_claimed_athlete', {
+      p_application: admissionId, p_id: athlete.id, p_payload: mapAthleteRecordToRow(athlete),
+    })
+    if (error) handleAthleteWriteError(error)
+    return mapAthleteRowToRecord(data)
+  }
 
   let { data, error } = await supabaseAdmin
     .from('athletes')

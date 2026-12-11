@@ -1,3 +1,4 @@
+import { canonicalBranchSlug } from '@/data/constants/branches'
 import type { Session } from 'next-auth'
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { ZodError } from 'zod'
@@ -135,17 +136,20 @@ import {
   feeReminderSendSchema,
   feeTypeSchema,
   manualStudentFeeSchema,
+  feeRemovalSchema,
 } from '@/src/server/api/validators/fees.validator'
 import { AppError, AuthenticationError, AuthorizationError, NotFoundError, RateLimitError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 import { applyRateLimit } from '@/src/server/lib/rate-limit'
 import { timingSafeStringEqual } from '@/src/server/lib/security'
-import { AdmissionService } from '@/src/server/services/admission.service'
+import { AdmissionService, assertAdmissionScope } from '@/src/server/services/admission.service'
 import { EventFeesService } from '@/src/server/services/event-fees.service'
 import { FeeOperationsService } from '@/src/server/services/fee-operations.service'
 import {
   getFeeTrackPushPublicKey,
   saveFeeTrackPushSubscription,
+  deviceAction,
+  readNoticeState,
 } from '@/src/server/services/feetrack-push.service'
 
 const MONTHS = [
@@ -1180,6 +1184,7 @@ async function allocateExamFee(session: FeeTrackSession, body: ActionBody) {
 
 async function createManualStudentFee(session: FeeTrackSession, body: ActionBody) {
   const input = manualStudentFeeSchema.parse({
+    requestId: body.requestId,
     skfId: String(body.id || body.skfId || ''),
     month: monthName(body.month),
     year: targetYear(body.year),
@@ -1481,19 +1486,20 @@ async function deleteExtraIncome(session: FeeTrackSession, body: ActionBody) {
 }
 
 async function addRemoval(session: FeeTrackSession, body: ActionBody) {
-  const result = await FeeOperationsService.createRemoval(session, {
+  const result = await FeeOperationsService.createRemoval(session, feeRemovalSchema.parse({
+    requestId: body.requestId,
     month: monthName(body.month),
     year: targetYear(body.year),
     title: String(body.title || ''),
     description: String(body.description || ''),
     scope: normalizeScope(body.scope),
-    amount: readAmount(body.amount),
-  })
+    amount: body.amount,
+  }))
   return { success: true, data: mapRemoval(result as Record<string, unknown>) }
 }
 
 async function deleteRemoval(session: FeeTrackSession, body: ActionBody) {
-  const result = await FeeOperationsService.deleteRemoval(session, String(body.removalId || ''))
+  const result = await FeeOperationsService.deleteRemoval(session, String(body.removalId || ''), typeof body.reason === 'string' ? body.reason : undefined)
   return { success: true, data: result }
 }
 
@@ -1537,6 +1543,7 @@ function mapRemoval(row: Record<string, unknown>) {
     scope: feeTrackScope(row.scope),
     amount: readAmount(row.amount),
     dateAdded: compactDate(row.created_at),
+    createdAt: row.created_at,
   }
 }
 
@@ -1969,10 +1976,19 @@ async function getFinancialSummary(session: FeeTrackSession, body: ActionBody) {
   }
 }
 
-async function getAdmissionDashboard(_session: FeeTrackSession, body: ActionBody) {
+function scopedAdmissionBranch(session: FeeTrackSession, requested: unknown) {
+  const scope = sessionBranchScope(session)
+  if (isExplicitGlobalScope(scope)) return String(requested || '')
+  assertAdmissionScope(session, scope)
+  const slug = canonicalBranchSlug(scope)
+  if (!slug) throw new AuthorizationError('An authorized admission branch is required.')
+  return slug
+}
+
+async function getAdmissionDashboard(session: FeeTrackSession, body: ActionBody) {
   const query = admissionListQuerySchema.parse({
     status: body.status || 'pending',
-    branchSlug: body.branchSlug || '',
+    branchSlug: scopedAdmissionBranch(session, body.branchSlug),
     search: body.search || '',
     limit: body.limit || 100,
   })
@@ -1992,10 +2008,10 @@ async function getAdmissionDashboard(_session: FeeTrackSession, body: ActionBody
   }
 }
 
-async function getAdmissionApplications(_session: FeeTrackSession, body: ActionBody) {
+async function getAdmissionApplications(session: FeeTrackSession, body: ActionBody) {
   const query = admissionListQuerySchema.parse({
     status: body.status || 'pending',
-    branchSlug: body.branchSlug || '',
+    branchSlug: scopedAdmissionBranch(session, body.branchSlug),
     search: body.search || '',
     limit: body.limit || 100,
   })
@@ -2003,10 +2019,11 @@ async function getAdmissionApplications(_session: FeeTrackSession, body: ActionB
   return { success: true, data: { applications } }
 }
 
-async function getAdmissionApplication(_session: FeeTrackSession, body: ActionBody) {
+async function getAdmissionApplication(session: FeeTrackSession, body: ActionBody) {
   const applicationId = String(body.applicationId || body.id || '').trim()
   if (!applicationId) throw new ValidationError({ applicationId: ['Admission application ID is required.'] })
   const application = await AdmissionService.getApplication(applicationId)
+  assertAdmissionScope(session, application.branchName)
   return { success: true, data: { application } }
 }
 
@@ -4312,7 +4329,7 @@ async function savePushSubscription(session: FeeTrackSession, body: ActionBody) 
   const result = await saveFeeTrackPushSubscription({
     staff: session.user,
     subscription,
-    userAgent: typeof body.userAgent === 'string' ? body.userAgent : null,
+    preferences: body.preferences,
   })
 
   return { success: true, data: result }
@@ -4432,7 +4449,7 @@ async function handleAction(body: ActionBody) {
     }
     case 'add_student':
       throw new ValidationError({
-        student: ['Add students from the SKF-Karate admin so DOB, portal login, belt, and billing data stay complete.'],
+        student: ['Enroll students by reviewing and approving an admission application.'],
       })
     case 'get_branch_counts':
       return getBranchCounts(session)
@@ -4569,6 +4586,21 @@ async function handleAction(body: ActionBody) {
       return getWebsiteNotifications()
     case 'mark_website_notification_contacted':
       return markWebsiteNotificationContacted(session, body)
+    case 'get_staff_activity': {
+      if (session.user.role !== 'admin' || !isExplicitGlobalScope(sessionBranchScope(session))) {
+        throw new AuthorizationError('Financial activity requires global administrator access.')
+      }
+      const {data,error} = await supabaseAdmin.from('fee_audit_logs')
+        .select('id,actor_name,action,skf_id,created_at').order('created_at',{ascending:false}).limit(100)
+      if (error) throw new Error('Financial activity is unavailable.')
+      return {success:true,data:data || []}
+    }
+    case 'read_notices':
+      return {success:true,data:await readNoticeState(session.user,body.noticeKey)}
+    case 'get_push_device':
+    case 'disable_push_device':
+    case 'test_push_device':
+      return { success: true, data: await deviceAction(session.user, body.endpoint, body.action === 'get_push_device' ? 'status' : body.action === 'test_push_device' ? 'test' : 'disable') }
     case 'get_push_config':
       return getPushConfig()
     case 'save_push_subscription':

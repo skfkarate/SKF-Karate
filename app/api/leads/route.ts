@@ -133,7 +133,7 @@ export const POST = withRoute(
     if (sheetOk || telegramOk || dbOk) {
       const pushResult = await sendFeeTrackPushNotification({
         title: 'New Free Trial Request',
-        body: `${validatedData.studentName.trim()} • ${branchLabel} • ${validatedData.parentPhone.trim()}`,
+        category: 'communication', branch: branchLabel, body: 'A trial request is ready for review.',
         url: '/dashboard',
         tag: `lead-${Date.now()}`,
       })

@@ -1,3 +1,4 @@
+import { canonicalBranchSlug } from '@/data/constants/branches'
 import type { Session } from 'next-auth'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -11,6 +12,7 @@ import { env } from '@/src/server/config/env'
 import { AuthorizationError, ExternalServiceError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 import { hasTelegramChannel, sendTelegramMessage, sendTelegramPhoto } from '@/src/server/services/telegram.service'
+import { sendFeeTrackPushNotification } from './feetrack-push.service'
 import { FeeReceiptsService } from '@/src/server/services/fee-receipts.service'
 import { resolveResumeBaseFee } from './fee-resume'
 import type {
@@ -355,24 +357,7 @@ function monthFromDateValue(value?: string | null) {
   return MONTHS[parsed.getUTCMonth()]
 }
 
-function dateOnly(value?: string | null) {
-  const raw = String(value || '').trim().split('T')[0]
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null
-  const parsed = new Date(`${raw}T00:00:00.000Z`)
-  if (!Number.isFinite(parsed.getTime())) return null
-  return raw
-}
 
-function todayDateOnly() {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date())
-  const values = new Map(parts.map((part) => [part.type, part.value]))
-  return `${values.get('year')}-${values.get('month')}-${values.get('day')}`
-}
 
 function currentPeriod() {
   const now = new Date()
@@ -437,7 +422,44 @@ function canSeeBranch(session: Session, branch?: string | null) {
   const scope = normalizeKey(rawScope)
   // Missing/blank/malformed scope must never grant unrestricted access.
   if (!scope) return false
-  return normalizeKey(branch) === scope
+  return treasuryScopeMatches(session, branch || '')
+}
+
+function treasuryScopeMatches(session: Session, target: string) {
+  const key = (scope: string) => {
+    const normalized = canonicalBranchSlug(scope) || normalizeKey(scope)
+    if (['mpsc', 'mp', 'mp sports club', 'm p sports club'].includes(normalized)) return 'mpsc'
+    if (['herohalli', 'hero'].includes(normalized)) return 'herohalli'
+    return normalized
+  }
+  const scope = branchScope(session)
+  return isExplicitGlobalScope(scope) || Boolean(scope && target && key(scope) === key(target))
+}
+
+function assertTreasuryScope(session: Session, target: string) {
+  if (!treasuryScopeMatches(session, target))
+    throw new AuthorizationError('Outside your Treasury branch scope.')
+}
+
+async function recordTreasury(
+  session: Session,
+  kind: 'charge' | 'out',
+  key: string | undefined,
+  payload: Record<string, unknown>
+) {
+  const actor = session.user?.id
+  if (!actor) throw new AuthorizationError('A staff account is required.')
+  const { data, error } = await supabaseAdmin.rpc('record_team_treasury', {
+    p_actor: actor,
+    p_name: actorName(session),
+    p_role: actorRole(session),
+    p_key: key || randomUUID(),
+    p_kind: kind,
+    p_payload: payload,
+  })
+  if (error?.code === '22023') throw new ValidationError({ entry: [error.message] })
+  if (error) throwFeeDatabaseError(error)
+  return data as { entry: Record<string, unknown>; replayed: boolean }
 }
 
 function assertWrite(session: Session) {
@@ -1485,6 +1507,10 @@ async function notifyPaymentProofSubmitted(input: {
   proofFilename?: string
   proofContentType?: string
 }) {
+  await sendFeeTrackPushNotification({
+    title: 'Team SKF', body: 'A payment proof is ready for review.', category: 'payments',
+    branch: input.branch || undefined, url: '/notifications', tag: 'proof-' + input.proofId,
+  }).catch(() => logger.warn('fee.proof_push_unavailable'))
   if (!hasTelegramChannel('fees')) {
     logger.warn('fee.payment_proof_alert_missing_channel', { channel: 'fees' })
     return
@@ -1649,82 +1675,19 @@ export class FeeOperationsService {
     requireFeeDatabase()
 
     const skfId = normaliseSkfId(input.skfId)
-    const amount = normalizeAmount(input.amount)
-    const title = String(input.title || '').trim()
-    const description = String(input.description || '').trim()
-    const month = normalizeMonth(input.month)
-    const year = Number(input.year || new Date().getFullYear())
-
-    if (!skfId) throw new ValidationError({ skfId: ['SKF ID is required.'] })
-    if (!title) throw new ValidationError({ title: ['Fee title is required.'] })
-    if (amount <= 0) throw new ValidationError({ amount: ['Amount must be greater than zero.'] })
-
-    const athlete = await getAthleteBySkfIdLive(skfId)
-    if (!athlete) throw new NotFoundError('Student')
-
-    const sourceId = `manual_${randomUUID()}`
-    const sourceKey = `manual_fee:${sourceId}`
-    const dueDate = dateOnly(input.dueDate) || todayDateOnly()
-    const now = new Date().toISOString()
-    const metadata = {
-      manualFee: true,
-      title,
-      description: description || null,
-      createdBy: actorName(session),
-      createdAt: now,
+    const athlete = await assertCanAccessSkfId(session, skfId)
+    const payload = {
+      skfId,
+      scope: athlete.branchName,
+      month: normalizeMonth(input.month),
+      year: input.year,
+      title: input.title.trim(),
+      amount: input.amount,
+      dueDate: input.dueDate || null,
+      description: input.description?.trim() || null,
     }
-
-    const before = await ensureFeeRecord({
-      skfId,
-      feeType: 'other',
-      month,
-      year,
-      amount,
-      metadata,
-      sourceKey,
-      sourceType: 'manual_student_fee',
-      sourceId,
-      sourceLabel: title,
-      dueDate,
-      branchSnapshot: String(athlete.branchName || '').trim() || undefined,
-    })
-
-    const { data, error } = await supabaseAdmin
-      .from('fee_records')
-      .update({
-        status: 'due',
-        amount,
-        paid_date: null,
-        receipt_id: null,
-        payment_method: null,
-        verified_by: null,
-        verified_at: null,
-        rejected_reason: null,
-        notes: description || `Manual student fee: ${title}`,
-        metadata,
-        source_type: 'manual_student_fee',
-        source_id: sourceId,
-        source_label: title,
-        due_date: dueDate,
-        branch_snapshot: String(athlete.branchName || '').trim() || null,
-        updated_at: now,
-      })
-      .eq('id', before.id)
-      .select('*')
-      .single()
-    if (error) throwFeeDatabaseError(error)
-
-    const after = normalizeFeeRecord(data)
-    await logAudit(session, {
-      action: 'manual_student_fee_created',
-      skfId,
-      feeRecordId: after.id,
-      before,
-      after,
-      metadata: { title, amount, dueDate, month, year },
-    })
-
-    return { success: true, entry: rowToEntry(after, athlete) }
+    const { entry } = await recordTreasury(session, 'charge', input.requestId, payload)
+    return { success: true, entry: rowToEntry(normalizeFeeRecord(entry), athlete) }
   }
 
   /** Edit the base monthly fee for one student/month/year from FeeTrack. */
@@ -4676,34 +4639,28 @@ export class FeeOperationsService {
     assertWrite(session)
     requireFeeDatabase()
 
-    const code = `RMV-${Date.now().toString(36).toUpperCase()}`
-
-    const { data, error } = await supabaseAdmin
-      .from('fee_removals')
-      .insert({
-        removal_code: code,
-        month: normalizeMonth(input.month),
-        year: input.year,
-        title: input.title,
-        description: input.description || null,
-        scope: input.scope || 'Both',
-        amount: input.amount,
-        created_by: actorName(session),
-      })
-      .select('*')
-      .single()
-    if (error) throwFeeDatabaseError(error)
-    await logAudit(session, { action: 'fee_removal_created', after: data })
+    const scope = input.scope || 'Both'
+    assertTreasuryScope(session, scope)
+    const result = await recordTreasury(session, 'out', input.requestId, {
+      scope,
+      month: normalizeMonth(input.month),
+      year: input.year,
+      title: input.title.trim(),
+      amount: input.amount,
+      description: input.description?.trim() || null,
+    })
+    const data = result.entry
+    if (result.replayed) return data
     notifyTreasuryAction('Custom Removal Recorded', [
       `*Amount:* ₹${input.amount}`,
       `*Source:* ${input.title}`,
       `*Note:* ${input.description || 'N/A'}`,
-      `*Recorded By:* ${actorName(session)}`
-    ]).catch(err => logger.warn('fee.notify_treasury_action_failed', { err }))
+      `*Recorded By:* ${actorName(session)}`,
+    ]).catch((err) => logger.warn('fee.notify_treasury_action_failed', { err }))
     return data
   }
 
-  static async deleteRemoval(session: Session, removalId: string) {
+  static async deleteRemoval(session: Session, removalId: string, reason?: string) {
     assertWrite(session)
     requireFeeDatabase()
     const normalizedId = String(removalId || '').trim()
@@ -4715,11 +4672,12 @@ export class FeeOperationsService {
       .from('fee_removals')
       .select('*')
       .eq('id', normalizedId)
-      .is('deleted_at', null)
       .maybeSingle()
     if (existingError) throwFeeDatabaseError(existingError)
     if (!existing) throw new NotFoundError('Custom removal')
 
+    assertTreasuryScope(session, existing.scope)
+    if (existing.deleted_at) return {success:true,removal:existing}
     const createdAt = new Date(String(existing.created_at || ''))
     const ageMs = Date.now() - createdAt.getTime()
     const isAdmin = actorRole(session) === 'admin'
@@ -4729,27 +4687,16 @@ export class FeeOperationsService {
       })
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('fee_removals')
-      .update({
-        deleted_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', normalizedId)
-      .select('*')
-      .single()
-    if (error) throwFeeDatabaseError(error)
-
-    await logAudit(session, {
-      action: 'fee_removal_deleted',
-      before: existing,
-      after: data,
+    const { data, error } = await supabaseAdmin.rpc('void_team_treasury', {
+      p_id: normalizedId, p_actor: session.user?.id, p_name: actorName(session),
+      p_role: actorRole(session), p_reason: reason?.trim().slice(0,500) || null,
     })
+    if (error) throwFeeDatabaseError(error)
     notifyTreasuryAction('Custom Removal Deleted', [
       `*Title:* ${existing.title}`,
       `*Amount:* ₹${existing.amount}`,
-      `*Deleted By:* ${actorName(session)}`
-    ]).catch(err => logger.warn('fee.notify_treasury_action_failed', { err }))
+      `*Deleted By:* ${actorName(session)}`,
+    ]).catch((err) => logger.warn('fee.notify_treasury_action_failed', { err }))
     return { success: true, removal: data }
   }
 
@@ -4761,19 +4708,9 @@ export class FeeOperationsService {
 
     const year = Number(query.year || currentPeriod().year)
     const sessionBranch = String(branchScope(session) || '').trim()
-    const sharedScopes = BANGALORE_SHARED_EXPENSE_SCOPES
-    const matchesSessionBranch = (value?: string | null) => {
-      const normalized = normalizeLocationKey(value)
-      if (!sessionBranch || normalizeLocationKey(sessionBranch) === 'all') return true
-      if (!normalized || sharedScopes.has(normalized)) return true
-      const scopeKey = normalizeLocationKey(sessionBranch)
-      if (normalized === scopeKey) return true
-      const mpscKeys = new Set(['mpsc', 'mp', 'mp sports club', 'm p sports club'])
-      if (mpscKeys.has(scopeKey) && mpscKeys.has(normalized)) return true
-      const heroKeys = new Set(['herohalli', 'hero'])
-      if (heroKeys.has(scopeKey) && heroKeys.has(normalized)) return true
-      return false
-    }
+    if (!sessionBranch) throw new AuthorizationError('A branch scope is required.')
+    const matchesSessionBranch = (branch?: string | null) =>
+      treasuryScopeMatches(session, branch || '')
 
     const [ledger, finance, removalResult] = await Promise.all([
       this.getLedger(session, {

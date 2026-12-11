@@ -1,11 +1,14 @@
 import type { Session } from 'next-auth'
 import sharp from 'sharp'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { buildAthletePayloadFromForm } from '@/lib/athletes/athlete-records'
-import { isExternallyManagedBranch } from '@/data/constants/branches'
+import { isExternallyManagedBranch, canonicalBranchSlug } from '@/data/constants/branches'
 import { getAllCitiesLive } from '@/lib/server/repositories/classes-live'
 import {
   createAthleteLive,
+  getAthleteByIdLive,
+  getAthleteBySkfIdLive,
   getAllAthletesLive,
   updateAthleteLive,
 } from '@/lib/server/repositories/athletes-live'
@@ -23,7 +26,7 @@ import {
   type AdmissionPromoCodeInput,
   type PublicAdmissionInput,
 } from '@/src/server/api/validators/admission.validator'
-import { ConflictError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
+import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 import { sendFeeTrackPushNotification } from '@/src/server/services/feetrack-push.service'
 import { FeeOperationsService } from '@/src/server/services/fee-operations.service'
@@ -1150,7 +1153,7 @@ async function sendAdmissionPushAlert(application: ReturnType<typeof mapApplicat
   try {
     await sendFeeTrackPushNotification({
       title: 'New Admission Application',
-      body: `${application.studentName} • ${application.branchName} • Rs. ${application.quotedJoiningTotal.toLocaleString('en-IN')}`,
+      category: 'admissions', branch: application.branchName, body: 'An admission is ready for review.',
       url: '/admissions',
       tag: `admission-${application.id}`,
     })
@@ -1202,11 +1205,22 @@ async function recordApprovedJoiningFeesPaid(
   }
 }
 
+export function assertAdmissionScope(session: Session, branch: string) {
+  const normalize = (value: string) => (canonicalBranchSlug(value) || value.trim().toLowerCase().replace(/[^a-z0-9]/g,''))
+  const scope = normalize(String((session.user as {branchScope?: string})?.branchScope || ''))
+  if (!['admin','instructor','fee_manager'].includes(String((session.user as {role?: string})?.role || '')) ||
+    (!['all','both','global'].includes(scope) && (!scope || scope !== normalize(branch)))) {
+    throw new AuthorizationError('This admission is outside your authorized scope.')
+  }
+}
+
 export class AdmissionService {
   static async getPublicBranchConfig(branchSlug: string) {
     const branch = await resolveBranch(branchSlug)
     const settings = await getBranchSettings(branch.slug, branch.name)
-    const batchOptions = Array.from(new Set([branch.classTime, ...settings.batchOptions].map(cleanText).filter(Boolean)))
+    const batchOptions = Array.from(
+      new Set([branch.classTime, ...settings.batchOptions].map(cleanText).filter(Boolean))
+    )
     return {
       branch: {
         slug: branch.slug,
@@ -1235,12 +1249,20 @@ export class AdmissionService {
     const feeTrackingEnabled = isFeeTrackingEnabled(branch.slug)
     const quote = feeTrackingEnabled
       ? await buildFeeQuote({
-        settings,
-        branchSlug: branch.slug,
-        promoCode: input.promoCode,
-        guardianPhone: normalizePhone(input.guardianPhone),
-      })
-      : { monthlyFee: 0, admissionFee: 0, dressFee: 0, joiningTotal: 0, promoSnapshot: {}, promoCodeId: null, promoCode: '' }
+          settings,
+          branchSlug: branch.slug,
+          promoCode: input.promoCode,
+          guardianPhone: normalizePhone(input.guardianPhone),
+        })
+      : {
+          monthlyFee: 0,
+          admissionFee: 0,
+          dressFee: 0,
+          joiningTotal: 0,
+          promoSnapshot: {},
+          promoCodeId: null,
+          promoCode: '',
+        }
 
     return {
       branchSlug: branch.slug,
@@ -1279,12 +1301,20 @@ export class AdmissionService {
     })
     const quote = feeTrackingEnabled
       ? await buildFeeQuote({
-        settings,
-        branchSlug: branch.slug,
-        promoCode: input.promoCode,
-        guardianPhone: normalizePhone(input.guardianPhone),
-      })
-      : { monthlyFee: 0, admissionFee: 0, dressFee: 0, joiningTotal: 0, promoSnapshot: {}, promoCodeId: null, promoCode: '' }
+          settings,
+          branchSlug: branch.slug,
+          promoCode: input.promoCode,
+          guardianPhone: normalizePhone(input.guardianPhone),
+        })
+      : {
+          monthlyFee: 0,
+          admissionFee: 0,
+          dressFee: 0,
+          joiningTotal: 0,
+          promoSnapshot: {},
+          promoCodeId: null,
+          promoCode: '',
+        }
 
     const photo = await readImageFile(files.studentPhoto, {
       field: 'studentPhoto',
@@ -1293,11 +1323,11 @@ export class AdmissionService {
     })
     const paymentProof = feeTrackingEnabled
       ? await readImageFile(files.paymentProof, {
-        field: 'paymentProof',
-        label: 'Payment screenshot',
-        maxBytes: MAX_ADMISSION_PAYMENT_PROOF_BYTES,
-        required: true,
-      })
+          field: 'paymentProof',
+          label: 'Payment screenshot',
+          maxBytes: MAX_ADMISSION_PAYMENT_PROOF_BYTES,
+          required: true,
+        })
       : null
     const applicationId = crypto.randomUUID()
     let admissionPhotoMeta: AdmissionUploadResult | null = null
@@ -1306,22 +1336,22 @@ export class AdmissionService {
     try {
       admissionPhotoMeta = photo
         ? await recordAdmissionPhoto({
-          applicationId,
-          photo,
-        })
+            applicationId,
+            photo,
+          })
         : null
 
       paymentProofMeta = paymentProof
         ? await recordAdmissionPaymentProof({
-          applicationId,
-          branchSlug: branch.slug,
-          branchName: branch.name,
-          studentName: input.studentName,
-          guardianPhone: normalizePhone(input.guardianPhone),
-          amount: quote.joiningTotal,
-          proof: paymentProof,
-          quote,
-        })
+            applicationId,
+            branchSlug: branch.slug,
+            branchName: branch.name,
+            studentName: input.studentName,
+            guardianPhone: normalizePhone(input.guardianPhone),
+            amount: quote.joiningTotal,
+            proof: paymentProof,
+            quote,
+          })
         : null
 
       const payload = buildAdmissionApplicationInsertPayload({
@@ -1395,6 +1425,8 @@ export class AdmissionService {
 
   static async rejectApplication(session: Session, applicationId: string, reason: string) {
     requireAdmissionDatabase()
+    const pending = await AdmissionService.getApplication(applicationId)
+    assertAdmissionScope(session, pending.branchName)
     const { data, error } = await supabaseAdmin
       .from('admission_applications')
       .update({
@@ -1449,20 +1481,42 @@ export class AdmissionService {
   ) {
     requireAdmissionDatabase()
     const application = await AdmissionService.getApplication(fields.applicationId)
+    assertAdmissionScope(session, application.branchName)
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify(fields))
+      .update(finalPhotoFile ? Buffer.from(await finalPhotoFile.arrayBuffer()) : Buffer.alloc(0))
+      .digest('hex')
+    if (application.status === 'approved' && application.approvedSkfId) {
+      const { data: original, error: replayError } = await supabaseAdmin
+        .from('admission_approval_claims')
+        .select('fingerprint')
+        .eq('application_id', application.id)
+        .maybeSingle()
+      if (replayError) throw replayError
+      if (original?.fingerprint === fingerprint) {
+        return {
+          application,
+          athlete: await getAthleteBySkfIdLive(application.approvedSkfId),
+          skfId: application.approvedSkfId,
+        }
+      }
+    }
     if (application.status !== 'pending') {
       throw new ConflictError('Only pending admissions can be approved.')
     }
     const feeTrackingEnabled = isFeeTrackingEnabled(application.branchSlug)
     if (feeTrackingEnabled && !fields.paymentVerified) {
-      throw new ValidationError({ paymentVerified: ['Payment verification is required before approval.'] })
+      throw new ValidationError({
+        paymentVerified: ['Payment verification is required before approval.'],
+      })
     }
     const trackedFees = feeTrackingEnabled
       ? {
-        monthlyFee: fields.monthlyFee,
-        admissionFee: fields.admissionFee,
-        dressFee: fields.dressFee,
-        dressCost: fields.dressCost,
-      }
+          monthlyFee: fields.monthlyFee,
+          admissionFee: fields.admissionFee,
+          dressFee: fields.dressFee,
+          dressCost: fields.dressCost,
+        }
       : { monthlyFee: 0, admissionFee: 0, dressFee: 0, dressCost: 0 }
 
     const warnings = await findDuplicateWarnings({
@@ -1473,7 +1527,9 @@ export class AdmissionService {
       excludeApplicationId: application.id,
     })
 
-    const belt = BELTS.has(cleanText(fields.belt).toLowerCase()) ? cleanText(fields.belt).toLowerCase() : 'white'
+    const belt = BELTS.has(cleanText(fields.belt).toLowerCase())
+      ? cleanText(fields.belt).toLowerCase()
+      : 'white'
     const athletePayload = validateAthletePayload(
       buildAthletePayloadFromForm({
         name: application.studentName,
@@ -1501,214 +1557,233 @@ export class AdmissionService {
       label: 'Final profile photo',
       required: fields.photoAction === 'upload_new',
     })
-    const finalPhoto = uploadedFinalPhoto || await readSubmittedAdmissionPhoto(application)
+    const finalPhoto = uploadedFinalPhoto || (await readSubmittedAdmissionPhoto(application))
 
-    let athlete = await createAthleteLive(athletePayload)
-    let finalPhotoUrl = ''
-
-    if (finalPhoto) {
-      finalPhotoUrl = await uploadFinalProfilePhoto(athlete.skfId, finalPhoto)
-      const updated = await updateAthleteLive(athlete.id, {
-        ...athlete,
-        photoUrl: finalPhotoUrl,
-        achievements: athlete.achievements as (Record<string, unknown> & { type?: string })[],
-      } as Parameters<typeof updateAthleteLive>[1])
-      if (updated) athlete = updated
-    }
-
-    // Auto-create or extend family group based on guardian phone
+    const token = randomUUID()
+    const claim = await supabaseAdmin.rpc('claim_admission_approval', {
+      p_application: application.id,
+      p_fingerprint: fingerprint,
+      p_token: token,
+    })
+    if (claim.error)
+      throw new ConflictError(
+        'Approval is processing or requires recovery. Retry the same approval after the current attempt finishes.'
+      )
     try {
-      const normalizedPhone = application.guardianPhone?.replace(/\D/g, '').slice(-10) || ''
-      if (normalizedPhone.length === 10) {
-        // Find athletes with matching phone (excluding the one we just created)
-        const { data: samePhoneAthletes } = await supabaseAdmin
-          .from('athletes')
-          .select('skf_id, phone')
-          .neq('skf_id', normaliseSkfId(athlete.skfId))
-          .or(`phone.ilike.%${normalizedPhone}`)
-          .eq('status', 'Active')
+      const reservedId = String(claim.data)
+      let athlete = await getAthleteByIdLive(reservedId)
+      if (!athlete)
+        athlete = await createAthleteLive({ ...athletePayload, id: reservedId }, application.id)
 
-        if (samePhoneAthletes && samePhoneAthletes.length > 0) {
-          // Check if any of these athletes are already in a family group
-          const existingSkfIds = samePhoneAthletes.map(a => a.skf_id)
-          const { data: existingGroupMembers } = await supabaseAdmin
-            .from('family_group_members')
-            .select('group_id, skf_id')
-            .in('skf_id', existingSkfIds)
-            .limit(1)
+      let finalPhotoUrl = ''
 
-          if (existingGroupMembers && existingGroupMembers.length > 0) {
-            // Add to existing group
-            const groupId = existingGroupMembers[0].group_id
+      if (finalPhoto) {
+        finalPhotoUrl = await uploadFinalProfilePhoto(athlete.skfId, finalPhoto)
+        const updated = await updateAthleteLive(athlete.id, {
+          ...athlete,
+          photoUrl: finalPhotoUrl,
+          achievements: athlete.achievements as (Record<string, unknown> & { type?: string })[],
+        } as Parameters<typeof updateAthleteLive>[1])
+        if (updated) athlete = updated
+      }
+
+      // Auto-create or extend family group based on guardian phone
+      try {
+        const normalizedPhone = application.guardianPhone?.replace(/\D/g, '').slice(-10) || ''
+        if (normalizedPhone.length === 10) {
+          // Find athletes with matching phone (excluding the one we just created)
+          const { data: samePhoneAthletes } = await supabaseAdmin
+            .from('athletes')
+            .select('skf_id, phone')
+            .neq('skf_id', normaliseSkfId(athlete.skfId))
+            .or(`phone.ilike.%${normalizedPhone}`)
+            .eq('status', 'Active')
+
+          if (samePhoneAthletes && samePhoneAthletes.length > 0) {
+            // Check if any of these athletes are already in a family group
+            const existingSkfIds = samePhoneAthletes.map((a) => a.skf_id)
+            const { data: existingGroupMembers } = await supabaseAdmin
+              .from('family_group_members')
+              .select('group_id, skf_id')
+              .in('skf_id', existingSkfIds)
+              .limit(1)
+
+            if (existingGroupMembers && existingGroupMembers.length > 0) {
+              // Add to existing group
+              const groupId = existingGroupMembers[0].group_id
+              await supabaseAdmin.from('family_group_members').insert({
+                group_id: groupId,
+                skf_id: normaliseSkfId(athlete.skfId),
+                guardian_phone: application.guardianPhone || '',
+              })
+            } else {
+              // Create new family group with all matching athletes
+              const groupId = `fam_${normalizedPhone}_${Date.now()}`
+              await supabaseAdmin.from('family_groups').insert({
+                id: groupId,
+                created_by: 'system',
+                notes: 'Auto-created on admission',
+              })
+
+              const members = [
+                ...existingSkfIds.map((skfId) => ({
+                  group_id: groupId,
+                  skf_id: skfId,
+                  guardian_phone: application.guardianPhone || '',
+                })),
+                {
+                  group_id: groupId,
+                  skf_id: normaliseSkfId(athlete.skfId),
+                  guardian_phone: application.guardianPhone || '',
+                },
+              ]
+              await supabaseAdmin.from('family_group_members').insert(members)
+            }
+          } else {
+            // No matching athletes found — create a solo group (ready for future siblings)
+            const groupId = `fam_${normalizedPhone}_${Date.now()}`
+            await supabaseAdmin.from('family_groups').insert({
+              id: groupId,
+              created_by: 'system',
+              notes: 'Solo group, created on admission',
+            })
             await supabaseAdmin.from('family_group_members').insert({
               group_id: groupId,
               skf_id: normaliseSkfId(athlete.skfId),
               guardian_phone: application.guardianPhone || '',
             })
-          } else {
-            // Create new family group with all matching athletes
-            const groupId = `fam_${normalizedPhone}_${Date.now()}`
-            await supabaseAdmin.from('family_groups').insert({
-              id: groupId,
-              created_by: 'system',
-              notes: 'Auto-created on admission',
-            })
-
-            const members = [
-              ...existingSkfIds.map(skfId => ({
-                group_id: groupId,
-                skf_id: skfId,
-                guardian_phone: application.guardianPhone || '',
-              })),
-              {
-                group_id: groupId,
-                skf_id: normaliseSkfId(athlete.skfId),
-                guardian_phone: application.guardianPhone || '',
-              },
-            ]
-            await supabaseAdmin.from('family_group_members').insert(members)
           }
-        } else {
-          // No matching athletes found — create a solo group (ready for future siblings)
-          const groupId = `fam_${normalizedPhone}_${Date.now()}`
-          await supabaseAdmin.from('family_groups').insert({
-            id: groupId,
-            created_by: 'system',
-            notes: 'Solo group, created on admission',
-          })
-          await supabaseAdmin.from('family_group_members').insert({
-            group_id: groupId,
-            skf_id: normaliseSkfId(athlete.skfId),
-            guardian_phone: application.guardianPhone || '',
-          })
         }
+      } catch {
+        // Non-critical: family group creation failure should not block admission
       }
-    } catch {
-      // Non-critical: family group creation failure should not block admission
-    }
 
-    const skfId = normaliseSkfId(athlete.skfId)
-    await supabaseAdmin.from('auth_sessions').upsert(
-      {
-        skf_id: skfId,
-        pin_hash: '',
-        failed_attempts: 0,
-        locked_until: null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'skf_id' }
-    )
-
-    if (feeTrackingEnabled) {
-      await supabaseAdmin.from('student_billing_profiles').upsert(
+      const skfId = normaliseSkfId(athlete.skfId)
+      await supabaseAdmin.from('auth_sessions').upsert(
         {
           skf_id: skfId,
-          billing_status: 'active',
-          monthly_fee: trackedFees.monthlyFee,
-          admission_fee: trackedFees.admissionFee,
-          dress_fee: trackedFees.dressFee,
-          dress_cost: trackedFees.dressCost,
-          billing_start_date: fields.billingStartDate,
-          branch_snapshot: application.branchName,
-          notes: fields.reviewNote || null,
+          pin_hash: '',
+          failed_attempts: 0,
+          locked_until: null,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'skf_id' }
+        { onConflict: 'skf_id', ignoreDuplicates: true }
       )
 
-      const billingStartYear = new Date(fields.billingStartDate).getFullYear()
-      try {
-        await FeeOperationsService.syncStudent(session, skfId, billingStartYear)
-        await recordApprovedJoiningFeesPaid(session, {
-          skfId,
-          billingStartDate: fields.billingStartDate,
-          admissionFee: trackedFees.admissionFee,
-          dressFee: trackedFees.dressFee,
-          applicationId: application.id,
-        })
-      } catch (error) {
-        logger.error('admission.fee_sync_failed', { skfId, error })
-        throw error
+      if (feeTrackingEnabled) {
+        await supabaseAdmin.from('student_billing_profiles').upsert(
+          {
+            skf_id: skfId,
+            billing_status: 'active',
+            monthly_fee: trackedFees.monthlyFee,
+            admission_fee: trackedFees.admissionFee,
+            dress_fee: trackedFees.dressFee,
+            dress_cost: trackedFees.dressCost,
+            billing_start_date: fields.billingStartDate,
+            branch_snapshot: application.branchName,
+            notes: fields.reviewNote || null,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'skf_id' }
+        )
+
+        const billingStartYear = new Date(fields.billingStartDate).getFullYear()
+        try {
+          await FeeOperationsService.syncStudent(session, skfId, billingStartYear)
+          await recordApprovedJoiningFeesPaid(session, {
+            skfId,
+            billingStartDate: fields.billingStartDate,
+            admissionFee: trackedFees.admissionFee,
+            dressFee: trackedFees.dressFee,
+            applicationId: application.id,
+          })
+        } catch (error) {
+          logger.error('admission.fee_sync_failed', { skfId, error })
+          throw error
+        }
       }
-    }
 
-    const feeSetup = {
-      ...trackedFees,
-      billingStartDate: fields.billingStartDate,
-      batch: feeTrackingEnabled ? fields.batch || application.preferredBatch : '',
-      belt,
-      feeTrackingEnabled,
-      paymentVerified: feeTrackingEnabled && fields.paymentVerified,
-      joiningPaymentRecorded: feeTrackingEnabled,
-      photoAction: fields.photoAction,
-      sourcePhotoDriveFileId: null,
-      paymentProof: objectValue(application.feeSetup.paymentProof),
-    }
+      const feeSetup = {
+        ...trackedFees,
+        billingStartDate: fields.billingStartDate,
+        batch: feeTrackingEnabled ? fields.batch || application.preferredBatch : '',
+        belt,
+        feeTrackingEnabled,
+        paymentVerified: feeTrackingEnabled && fields.paymentVerified,
+        joiningPaymentRecorded: feeTrackingEnabled,
+        photoAction: fields.photoAction,
+        sourcePhotoDriveFileId: null,
+        paymentProof: objectValue(application.feeSetup.paymentProof),
+      }
 
-    const { data, error } = await supabaseAdmin
-      .from('admission_applications')
-      .update({
-        status: 'approved',
-        reviewed_by: actorName(session),
-        reviewed_at: new Date().toISOString(),
-        review_note: fields.reviewNote || null,
-        approved_skf_id: skfId,
-        final_photo_url: finalPhotoUrl || null,
-        fee_setup: feeSetup,
-        duplicate_warnings: warnings,
-        updated_at: new Date().toISOString(),
+      const { data, error } = await supabaseAdmin.rpc('finish_claimed_admission', {
+        p_application: application.id,
+        p_token: token,
+        p_public: fields.isPublic,
+        p_patch: {
+          reviewed_by: actorName(session),
+          review_note: fields.reviewNote || null,
+          approved_skf_id: skfId,
+          final_photo_url: finalPhotoUrl || null,
+          fee_setup: feeSetup,
+          duplicate_warnings: warnings,
+        },
       })
-      .eq('id', application.id)
-      .eq('status', 'pending')
-      .select('*')
-      .single()
 
-    if (error) throw error
+      if (error) throw error
 
-    const reviewedPaymentProof = feeTrackingEnabled
-      ? await reviewAdmissionPaymentProof({
-        application,
-        status: 'approved',
-        reviewedBy: actorName(session),
-        reviewNote: fields.reviewNote || 'Admission payment verified during approval.',
+      const reviewedPaymentProof = feeTrackingEnabled
+        ? await reviewAdmissionPaymentProof({
+            application,
+            status: 'approved',
+            reviewedBy: actorName(session),
+            reviewNote: fields.reviewNote || 'Admission payment verified during approval.',
+            skfId,
+          })
+        : null
+      const finalFeeSetup = {
+        ...feeSetup,
+        paymentProof: reviewedPaymentProof,
+      }
+      const clearedPhoto = clearTemporaryAdmissionPhotoFields(finalFeeSetup)
+      await deleteAdmissionPhoto(objectValue(application.feeSetup.admissionPhoto))
+      await supabaseAdmin
+        .from('admission_applications')
+        .update({
+          ...clearedPhoto.columns,
+          fee_setup: clearedPhoto.feeSetup,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', application.id)
+
+      if (application.promoCodeId) {
+        await supabaseAdmin.from('admission_promo_redemptions').insert({
+          promo_code_id: application.promoCodeId,
+          application_id: application.id,
+          skf_id: skfId,
+          branch_slug: application.branchSlug,
+          guardian_phone: application.guardianPhone,
+          discount_snapshot: application.promoSnapshot || {},
+        })
+      }
+
+      revalidateAthleteSitePaths(skfId)
+      return {
+        application: mapApplication({
+          ...data,
+          ...clearedPhoto.columns,
+          fee_setup: clearedPhoto.feeSetup,
+        }),
+        athlete,
         skfId,
+      }
+    } finally {
+      const release = await supabaseAdmin.rpc('release_admission_approval', {
+        p_application: application.id,
+        p_token: token,
       })
-      : null
-    const finalFeeSetup = {
-      ...feeSetup,
-      paymentProof: reviewedPaymentProof,
-    }
-    const clearedPhoto = clearTemporaryAdmissionPhotoFields(finalFeeSetup)
-    await deleteAdmissionPhoto(objectValue(application.feeSetup.admissionPhoto))
-    await supabaseAdmin
-      .from('admission_applications')
-      .update({
-        ...clearedPhoto.columns,
-        fee_setup: clearedPhoto.feeSetup,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', application.id)
-
-    if (application.promoCodeId) {
-      await supabaseAdmin.from('admission_promo_redemptions').insert({
-        promo_code_id: application.promoCodeId,
-        application_id: application.id,
-        skf_id: skfId,
-        branch_slug: application.branchSlug,
-        guardian_phone: application.guardianPhone,
-        discount_snapshot: application.promoSnapshot || {},
-      })
-    }
-
-    revalidateAthleteSitePaths(skfId)
-    return {
-      application: mapApplication({
-        ...data,
-        ...clearedPhoto.columns,
-        fee_setup: clearedPhoto.feeSetup,
-      }),
-      athlete,
-      skfId,
+      if (release.error)
+        logger.warn('admission.claim_release_failed', { applicationId: application.id })
     }
   }
 

@@ -1,3 +1,4 @@
+import { sendTeamScheduledPush } from './team-scheduled-push.service'
 import { getLocalProfilePhotoFile } from '@/lib/server/profile-photos'
 import { getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
@@ -545,6 +546,8 @@ export async function sendDailyReminders({ requestId }: { requestId?: string } =
     getSpecialDayReminders(todayKey),
     getNextMonthSpecialDays(todayKey),
   ])
+
+  await sendTeamScheduledPush(todayKey, birthdays).catch(error => logger.warn('team.scheduled_push_failed', { error }))
 
   const dueCount = birthdays.length + specialDays.length + (nextMonthSpecialDays.length ? 1 : 0)
 

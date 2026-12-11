@@ -134,7 +134,7 @@ export const POST = withRoute(
         if (sheetOk || telegramOk || dbOk) {
             await sendFeeTrackPushNotification({
                 title: 'New Callback Request',
-                body: `${name.trim()} • ${phone.trim()} • ${preferredTime || 'Anytime'}`,
+                category: 'communication', body: 'A callback request is ready for review.',
                 url: '/dashboard',
                 tag: `callback-${Date.now()}`,
             })

@@ -259,13 +259,14 @@ export const feeExtraIncomeSchema = z.object({
 })
 
 export const manualStudentFeeSchema = z.object({
+  requestId: z.string().uuid().optional(),
   skfId: skfIdSchema,
   month: monthSchema,
   year: yearSchema,
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500).optional(),
-  amount: z.coerce.number().min(1).max(1000000),
-  dueDate: z.string().trim().max(40).optional(),
+  amount: z.coerce.number().int().min(1).max(1000000),
+  dueDate: z.string().date().optional(),
 })
 
 export const editMonthlyFeeSchema = z.object({
@@ -312,7 +313,7 @@ export const eventFeeConfigSchema = z.object({
   targetingMode: eventFeeTargetingModeSchema.default('branch_and_eligibility'),
   pricingMode: eventFeePricingModeSchema.default('fixed'),
   defaultAmount: z.coerce.number().min(0).max(1000000).default(0),
-  dueDate: z.string().trim().max(40).optional(),
+  dueDate: z.string().date().optional(),
   branchScope: z.array(z.string().trim().min(1).max(160)).max(20).default([]),
   beltScope: z.array(z.string().trim().min(1).max(120)).max(40).default([]),
   branchPrices: branchPriceSchema.default({}),
@@ -403,12 +404,13 @@ export type FeeFollowupCreateInput = z.infer<typeof feeFollowupCreateSchema>
 export type PortalFeeProofInput = z.infer<typeof portalFeeProofSchema>
 export type FeeCreditCreateInput = z.infer<typeof feeCreditCreateSchema>
 export const feeRemovalSchema = z.object({
+  requestId: z.string().uuid().optional(),
   month: monthSchema,
   year: yearSchema,
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(500).optional(),
   scope: z.string().trim().min(1).max(160).default('Both'),
-  amount: z.coerce.number().min(1).max(1000000),
+  amount: z.coerce.number().int().min(1).max(1000000),
 })
 
 export type DevelopmentFundExpenseInput = z.infer<typeof developmentFundExpenseSchema>

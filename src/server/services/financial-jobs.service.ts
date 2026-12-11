@@ -116,7 +116,7 @@ async function handleShopNotification(job: FinancialJob): Promise<void> {
 
   await sendFeeTrackPushNotification({
     title: 'New Shop Order',
-    body: `${customerName} • ₹${total.toLocaleString('en-IN')} • ${itemCount} item${itemCount === 1 ? '' : 's'}`,
+    category: 'shop', body: 'A shop order is ready for review.',
     url: '/shop',
     tag: `shop-${orderId}`,
   })
