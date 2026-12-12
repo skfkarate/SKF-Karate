@@ -3,26 +3,28 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { searchAthletesByNameLive } from '@/lib/server/repositories/athletes-live'
 import { normaliseSkfId } from '@/lib/utils/registration'
 
-const originalSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+const ENV_KEYS = [
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'SUPABASE_URL',
+  'SUPABASE_SERVICE_ROLE_KEY',
+] as const
+const originalEnv = Object.fromEntries(
+  ENV_KEYS.map((key) => [key, process.env[key]])
+) as Record<(typeof ENV_KEYS)[number], string | undefined>
 
 describe('athlete search linkage', () => {
   beforeEach(() => {
-    delete process.env.NEXT_PUBLIC_SUPABASE_URL
-    delete process.env.SUPABASE_SERVICE_ROLE_KEY
+    for (const key of ENV_KEYS) delete process.env[key]
   })
 
   afterEach(() => {
-    if (originalSupabaseUrl === undefined) {
-      delete process.env.NEXT_PUBLIC_SUPABASE_URL
-    } else {
-      process.env.NEXT_PUBLIC_SUPABASE_URL = originalSupabaseUrl
-    }
-
-    if (originalServiceRoleKey === undefined) {
-      delete process.env.SUPABASE_SERVICE_ROLE_KEY
-    } else {
-      process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey
+    for (const key of ENV_KEYS) {
+      const value = originalEnv[key]
+      if (value === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = value
+      }
     }
   })
 

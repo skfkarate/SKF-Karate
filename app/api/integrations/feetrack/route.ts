@@ -15,6 +15,15 @@ import type { TournamentRecord } from '@/data/types'
 
 import { getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
 import {
+  authorizedBranches,
+  getStudentDocuments,
+  getStudentFinance,
+  getStudentProfile,
+  getStudentSporting,
+  searchStudents,
+  updateStudentProfile as updateStudentProfileAuthoritative,
+} from '@/lib/server/services/student-admin.service'
+import {
   createEventRecordLive,
   deleteEventRecordLive,
   getEventByIdAdminLive,
@@ -272,6 +281,19 @@ type FeeTrackEvent = Record<string, unknown> & {
   winners?: FeeTrackEventResult[]
   resultsAppliedAt?: string
 }
+
+/**
+ * Server-side self-approval policy for recognition nominations.
+ *
+ * A staff member may not approve a nomination they created themselves. Only an
+ * explicitly configured server-side policy can allow an administrator to do so
+ * — a flag in the request body never can, because the body is supplied by the
+ * very party being authorized.
+ */
+const RECOGNITION_SELF_APPROVAL_POLICY: 'never' | 'admin' =
+  String(process.env.RECOGNITION_SELF_APPROVAL_POLICY || '').trim().toLowerCase() === 'admin'
+    ? 'admin'
+    : 'never'
 
 function json(data: unknown, status = 200, headers: HeadersInit = {}) {
   const responseHeaders = new Headers(headers)
@@ -974,6 +996,86 @@ async function getStudents(session: FeeTrackSession, body: ActionBody) {
       mapStudent(student, nonRecurring.get(String(student.skfId || '')), { month, year })
     ),
   }
+}
+
+/**
+ * Resolve one student by SKF ID without a client-supplied branch.
+ *
+ * Resolution is anchored on the permanent athlete identity, so it works for a
+ * new joiner, a student on a break, a discontinued student, or any student
+ * without a current-month fee row. The fee summary is best-effort and never
+ * fabricates a zero balance when the financial read is unavailable.
+ */
+async function findStudent(session: FeeTrackSession, body: ActionBody) {
+  const skfId = String(body.skfId || '').trim().toUpperCase()
+  if (!skfId) throw new ValidationError({ skfId: ['Student SKF ID is required.'] })
+
+  let profile
+  try {
+    profile = await getStudentProfile(session, { skfId })
+  } catch (error) {
+    // Unknown and out-of-scope students fail closed identically.
+    if (error instanceof NotFoundError || error instanceof AuthorizationError) {
+      return { success: true, student: null }
+    }
+    throw error
+  }
+
+  const year = targetYear(body.year)
+  const month = monthName(body.month)
+  let feeEntry: Record<string, unknown> | null = null
+  let financeAvailable = true
+  try {
+    const data = await FeeOperationsService.getStudent(session, skfId, year)
+    const entries = (data.entries || []) as Array<Record<string, unknown>>
+    feeEntry =
+      entries.find(
+        (entry) =>
+          entry.feeType === 'monthly' &&
+          normalizeKey(entry.month) === normalizeKey(month) &&
+          Number(entry.year) === year,
+      ) || null
+  } catch (error) {
+    financeAvailable = false
+    logger.warn('feetrack.find_student_finance_unavailable', { skfId, error })
+  }
+
+  const student = {
+    id: profile.skfId,
+    name: profile.name,
+    parentName: profile.parentName,
+    status: profile.status,
+    fee: feeEntry ? Number(feeEntry.amount || 0) : undefined,
+    phone: profile.phone,
+    whatsapp: profile.phone,
+    dateOfBirth: profile.dateOfBirth,
+    email: profile.email,
+    gender: profile.gender,
+    branch: profile.branch,
+    belt: profile.belt,
+    paid: feeEntry ? String(feeEntry.status || '') === 'paid' : undefined,
+    monthStatus: feeEntry ? String(feeEntry.status || '') : undefined,
+    joinMonth: 0,
+    financeAvailable,
+  }
+
+  return { success: true, student }
+}
+
+/**
+ * Update ordinary, non-authoritative student profile fields.
+ *
+ * Deliberately excluded: SKF ID, belt, branch, status, monthly fee and every
+ * sporting or financial value. Those keep their existing authorized workflows
+ * so ordinary profile editing can never rewrite an earned qualification,
+ * ranking contribution or fee history. The write is column-scoped and guarded
+ * by an optimistic concurrency check, so a concurrent tournament publication
+ * is never overwritten and two administrators cannot silently clobber each
+ * other's correction.
+ */
+async function updateStudentProfile(session: FeeTrackSession, body: ActionBody) {
+  const result = await updateStudentProfileAuthoritative(session, body as Record<string, unknown>)
+  return { success: true, data: result }
 }
 
 async function markPaid(session: FeeTrackSession, body: ActionBody) {
@@ -2412,6 +2514,13 @@ async function createNominationFromFeeTrack(session: FeeTrackSession, body: Acti
       context: String(body.context || 'tournament'),
       category: String(body.category || 'other'),
       contextExamLevel: body.contextExamLevel ? String(body.contextExamLevel) : null,
+      // The event classification and the occurrence date come from the stored
+      // event, never from the request: a nomination must not be able to declare
+      // its own difficulty band or invent a date for the recognised performance.
+      eventLevel: String(event.level || '') || null,
+      eventDifficultyBand: String(event.difficultyBand || event.difficulty_band || '') || null,
+      recognitionKind: String(body.recognitionType || 'outstanding-performance') || null,
+      occurredOn: String(event.date || '') || null,
       observedTechnicalExcellence: String(body.observedTechnicalExcellence || ''),
       challengeOrExpectation: String(body.challengeOrExpectation || ''),
       reason: String(body.reason || ''),
@@ -2446,7 +2555,9 @@ async function reviewNominationFromFeeTrack(session: FeeTrackSession, body: Acti
     action: 'approve',
     reason: body.reason ? String(body.reason) : undefined,
     actor: { id: session.user.id, name: session.user.name, role: session.user.role, branchScope: session.user.branchScope },
-    allowSelfApproval: body.allowSelfApproval === true,
+    // Self-approval is a server-side policy decision. The request body can never
+    // authorize a staff member to approve their own nomination.
+    allowSelfApproval: RECOGNITION_SELF_APPROVAL_POLICY === 'admin' && session.user.role === 'admin',
   })
 
   if (!result.decision.allowed) {
@@ -3704,6 +3815,22 @@ async function handleAction(body: ActionBody) {
   switch (body.action) {
     case 'get_students':
       return getStudents(session, body)
+    case 'find_student':
+      return findStudent(session, body)
+    case 'update_student_profile':
+      return updateStudentProfile(session, body)
+    case 'list_student_branches':
+      return { success: true, data: { branches: authorizedBranches(session) } }
+    case 'search_students':
+      return { success: true, data: await searchStudents(session, body) }
+    case 'get_student_profile':
+      return { success: true, data: await getStudentProfile(session, body) }
+    case 'get_student_finance':
+      return { success: true, data: await getStudentFinance(session, body) }
+    case 'get_student_sporting':
+      return { success: true, data: await getStudentSporting(session, body) }
+    case 'get_student_documents':
+      return { success: true, data: await getStudentDocuments(session, body) }
     case 'mark_paid':
       return markPaid(session, body)
     case 'mark_paid_with_credit':

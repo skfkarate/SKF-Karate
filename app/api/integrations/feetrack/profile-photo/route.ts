@@ -5,7 +5,7 @@ import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { ApiError } from '@/lib/server/api'
 import {
   getAthleteBySkfIdLive,
-  updateAthleteLive,
+  updateAthletePhotoFieldLive,
 } from '@/lib/server/repositories/athletes-live'
 import {
   revalidateAthleteSitePaths,
@@ -235,10 +235,7 @@ export async function POST(request: Request) {
     if (!photo) throw new ValidationError({ photo: ['Upload a profile photo.'] })
 
     const uploaded = await uploadStoredProfilePhoto(skfId, photo)
-    const updated = await updateAthleteLive(athlete.id, {
-      ...athlete,
-      photoUrl: uploaded.photoUrl,
-    })
+    const updated = await updateAthletePhotoFieldLive(athlete.id, uploaded.photoUrl)
     if (!updated) throw new NotFoundError('Student')
 
     revalidateAthleteSitePaths(updated.skfId)

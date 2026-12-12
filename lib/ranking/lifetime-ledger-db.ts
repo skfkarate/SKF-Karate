@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import { logger } from '@/src/server/lib/logger'
-import { RANKING_POLICY_VERSION_V3, normaliseRecognitionKind, resolveDifficultyBand, normaliseOfficialLevel, normaliseExamLevel, RANKING_V3_PARAMETERS } from './v3-policy'
+import { RANKING_POLICY_VERSION_V3, type V3Contribution } from './v3-policy'
 
 export const LEDGER_RPC_MISSING = 'ledger_rpc_missing'
 
@@ -60,11 +60,15 @@ export interface LedgerAwardInput {
   recordedBy: string
   explanation?: string
   idempotencyKey?: string
+  /** Approval reference for recognition credit; never client-supplied. */
+  approvalReference?: string | null
+  /** Revision of the authoritative source fact at scoring time. */
+  sourceRevision?: string | null
 }
 
 export type LedgerAwardResult =
   | { applied: true; entryId: string; points: number }
-  | { applied: false; reason: 'already_recorded' | 'invalid' | 'unavailable'; entryId?: string; existingPoints?: number }
+  | { applied: false; reason: 'already_recorded' | 'already_reversed' | 'invalid' | 'unavailable'; entryId?: string; existingPoints?: number }
 
 export async function awardLedgerEntry(input: LedgerAwardInput): Promise<LedgerAwardResult> {
   if (!isSupabaseReady()) return { applied: false, reason: 'unavailable' }
@@ -84,6 +88,8 @@ export async function awardLedgerEntry(input: LedgerAwardInput): Promise<LedgerA
     p_recorded_by: input.recordedBy,
     p_explanation: input.explanation ?? '',
     p_idempotency_key: input.idempotencyKey ?? null,
+    p_approval_reference: input.approvalReference ?? null,
+    p_source_revision: input.sourceRevision ?? null,
   })
 
   if (error) {
@@ -102,7 +108,12 @@ export async function awardLedgerEntry(input: LedgerAwardInput): Promise<LedgerA
   const reason = String(result?.reason ?? '')
   return {
     applied: false,
-    reason: reason === 'source_identity_already_recorded' ? 'already_recorded' : 'invalid',
+    reason:
+      reason === 'source_identity_already_recorded'
+        ? 'already_recorded'
+        : reason === 'source_identity_already_reversed'
+          ? 'already_reversed'
+          : 'invalid',
     entryId: result?.entry_id ? String(result.entry_id) : undefined,
     existingPoints: result?.points === undefined ? undefined : num(result.points),
   }
@@ -110,7 +121,10 @@ export async function awardLedgerEntry(input: LedgerAwardInput): Promise<LedgerA
 
 export type LedgerWriteResult =
   | { applied: true; mode: 'correction' | 'reversal'; amount: number }
-  | { applied: false; reason: 'no_change' | 'already_reversed' | 'unknown_source' | 'unavailable' }
+  | {
+      applied: false
+      reason: 'no_change' | 'already_reversed' | 'unknown_source' | 'nothing_to_reverse' | 'stale_revision' | 'unavailable'
+    }
 
 export async function reverseLedger(input: {
   athleteId: string
@@ -118,7 +132,6 @@ export async function reverseLedger(input: {
   categoryKey: string
   reason: string
   authorizedBy: string
-  amount?: number
 }): Promise<LedgerWriteResult> {
   if (!isSupabaseReady()) return { applied: false, reason: 'unavailable' }
 
@@ -128,7 +141,6 @@ export async function reverseLedger(input: {
     p_category_key: input.categoryKey,
     p_reason: input.reason,
     p_authorized_by: input.authorizedBy,
-    p_amount: input.amount ?? null,
   })
 
   if (error) {
@@ -140,6 +152,7 @@ export async function reverseLedger(input: {
   if (bool(result?.reversed)) return { applied: true, mode: 'reversal', amount: num(result?.points) }
   const reason = String(result?.reason ?? '')
   if (reason === 'already_reversed') return { applied: false, reason: 'already_reversed' }
+  if (reason === 'nothing_to_reverse') return { applied: false, reason: 'nothing_to_reverse' }
   return { applied: false, reason: 'unknown_source' }
 }
 
@@ -150,6 +163,8 @@ export async function correctLedger(input: {
   newPoints: number
   reason: string
   authorizedBy: string
+  expectedRevision?: number
+  sourceRevision?: string | null
 }): Promise<LedgerWriteResult> {
   if (!isSupabaseReady()) return { applied: false, reason: 'unavailable' }
 
@@ -160,6 +175,8 @@ export async function correctLedger(input: {
     p_new_points: input.newPoints,
     p_reason: input.reason,
     p_authorized_by: input.authorizedBy,
+    p_expected_revision: input.expectedRevision ?? null,
+    p_source_revision: input.sourceRevision ?? null,
   })
 
   if (error) {
@@ -171,9 +188,11 @@ export async function correctLedger(input: {
   if (bool(result?.replaced)) {
     return { applied: true, mode: 'correction', amount: num(result?.delta) }
   }
-  return String(result?.reason ?? '') === 'no_change'
-    ? { applied: false, reason: 'no_change' }
-    : { applied: false, reason: 'unknown_source' }
+  const reason = String(result?.reason ?? '')
+  if (reason === 'no_change') return { applied: false, reason: 'no_change' }
+  if (reason === 'already_reversed') return { applied: false, reason: 'already_reversed' }
+  if (reason === 'stale_revision') return { applied: false, reason: 'stale_revision' }
+  return { applied: false, reason: 'unknown_source' }
 }
 
 export interface DurableLedgerScore {
@@ -189,6 +208,28 @@ const EMPTY_BREAKDOWN = {
   recognition: 0,
   development: 0,
   reversal: 0,
+}
+
+export async function readActiveEventCompetitionTotal(athleteId: string, eventId: string): Promise<{ total: number; sourceIds: string[] }> {
+  if (!isSupabaseReady()) return { total: 0, sourceIds: [] }
+  const { data, error } = await supabaseAdmin
+    .from('ranking_ledger_entries')
+    .select('points, stable_source_id')
+    .eq('athlete_id', athleteId)
+    .eq('source_event_id', eventId)
+    .eq('entry_status', 'active')
+  if (error) {
+    if (isMissingRpc(error)) return { total: 0, sourceIds: [] }
+    throw error
+  }
+  let total = 0
+  const sourceIds: string[] = []
+  for (const row of (data || []) as Array<{ points?: unknown; stable_source_id?: unknown }>) {
+    total += Number(row.points ?? 0)
+    const sid = String(row.stable_source_id ?? '').trim()
+    if (sid) sourceIds.push(sid)
+  }
+  return { total, sourceIds }
 }
 
 export async function readDurableLedgerScore(athleteId: string): Promise<DurableLedgerScore> {
@@ -219,7 +260,7 @@ export async function readDurableLedgerScore(athleteId: string): Promise<Durable
   }
 }
 
-/** Shadow-mode projection of a v3 summary into durable ledger awards. */
+/** Shadow-mode projection of the exact contributions the preview computed. */
 export interface ShadowLedgerProjection {
   stableSourceId: string
   categoryKey: string
@@ -227,6 +268,9 @@ export interface ShadowLedgerProjection {
   contributionType: LedgerAwardInput['contributionType']
   occurredOn: string
   sourceEventId: string | null
+  sourceRecordId: string | null
+  approvalReference: string | null
+  sourceRevision: string | null
 }
 
 export interface ApprovedRecognition {
@@ -239,199 +283,56 @@ export interface ApprovedRecognition {
   approvedByStaffId: string | null
   /** Date the recognition was approved. Never fabricated, never inferred. */
   occurredOn?: string | null
+  /** Approval instant recorded as the source revision. */
+  approvedAt?: string | null
   /** Official level of the associated event, when known. */
   eventLevel?: string | null
   /** Approved difficulty band of the associated event, when known. */
   eventDifficultyBand?: string | null
   /** Examination level for an examination-context recognition. */
   contextExamLevel?: string | null
+  /** Persisted recognition kind; never assumed to be outstanding. */
+  recognitionKind?: string | null
 }
 
 /**
- * Project per-source contribution entries into the durable ledger.
+ * Project the preview's contributions into durable ledger rows.
  *
- * Each approved recognition nomination becomes its own durable ledger entry
- * with a stable source identity (athlete + nomination ID). Recognition points
- * are computed independently for each nomination using the v3 policy calculator,
- * rather than dividing the aggregate outstanding merit by the number of nominations.
- *
- * Recognition entries that cannot be resolved to authoritative event data
- * enter a reconciliation queue rather than being silently converted to zero.
- *
- * Other contribution families (qualification, competition, examination,
- * development) continue to use the per-athlete-per-family model since those
- * are based on achievement records with reliable identities.
+ * This function deliberately takes the SAME `V3Contribution[]` that the
+ * preview returned. It does not re-derive totals from a family summary, so a
+ * displayed contribution and its persisted ledger entry can never diverge.
+ * Each competition result/category, examination, qualification increment,
+ * recognition nomination and development event keeps its own stable source
+ * identity.
  */
 export function projectShadowAwards(input: {
   athleteId: string
-  skfId?: string
-  achievements: Array<Record<string, unknown>>
-  /** Authoritative APPROVED nominations. Never a client-supplied status. */
-  approvedRecognitions: ApprovedRecognition[]
-  summary: {
-    qualificationPoints: number
-    competitionPoints: number
-    examinationPoints: number
-    outstandingMeritPoints: number
-    developmentPoints: number
-  }
+  contributions: V3Contribution[]
 }): ShadowLedgerProjection[] {
   const projections: ShadowLedgerProjection[] = []
+  const seen = new Set<string>()
 
-  // ── Recognition nominations: one projection per approved nomination ──
-  // Each nomination earns its own stable source identity. Points are computed
-  // independently using the v3 recognition policy calculator, never by dividing
-  // the aggregate outstanding merit by the number of nominations.
-  const approvedBySkfId = input.approvedRecognitions.filter((nomination) =>
-    String(nomination.skfId || '').trim().toUpperCase()
-      === String(input.skfId || '').trim().toUpperCase()
-  )
+  for (const contribution of input.contributions) {
+    const occurredOn = String(contribution.occurredOn ?? '').trim()
+    // Never fabricate a date; an undated contribution is not persistable.
+    if (!/^\d{4}-\d{2}-\d{2}/.test(occurredOn)) continue
+    if (!(contribution.points > 0)) continue
 
-  // Deduplicate by nomination ID (stable identity). Later entries for the
-  // same nomination are ignored – a later tournament adds a new contribution,
-  // it does not overwrite the existing one.
-  const seenNominationIds = new Set<string>()
-  const uniqueNominations: ApprovedRecognition[] = []
-
-  for (const nomination of approvedBySkfId) {
-    if (!nomination.nominationId || seenNominationIds.has(nomination.nominationId)) continue
-    seenNominationIds.add(nomination.nominationId)
-    uniqueNominations.push(nomination)
-  }
-
-  // Per-nomination point computation using the v3 recognition policy.
-  // Each nomination earns its own points based on its own characteristics
-  // (context, event level, difficulty, assessment), rather than receiving a
-  // proportional share of the total outstanding merit.
-  const params = RANKING_V3_PARAMETERS
-
-  for (const nomination of uniqueNominations) {
-    // The recognition date comes from the authoritative nomination record.
-    // It is never fabricated and never derived from another event; a
-    // nomination without a date is left for reconciliation rather than
-    // silently zero-assigned.
-    const occurredOn = String(nomination.occurredOn ?? '').trim()
-    if (!occurredOn) continue
-
-    // Build a RecognitionRecord-like object from the nomination data for
-    // v3 policy scoring. Only fields needed for point computation are used.
-    const recognitionKind = normaliseRecognitionKind(
-      // The nomination is already filtered to approved status by listApprovedRecognitionsForSkfId,
-      // but we double-check here for safety.
-      'outstanding'
-    )
-
-    // Only outstanding recognitions earn sporting merit; technical and
-    // sportsmanship nominations stay historical and score nothing.
-    if (recognitionKind !== 'outstanding') {
-      continue
-    }
-
-    // Determine points based on context and available event data.
-    let points = 0
-
-    if (nomination.context === 'examination') {
-      // Examination recognition: points depend on exam level and assessment.
-      const examLevel = normaliseExamLevel(nomination.contextExamLevel)
-      if (examLevel === 'kyu') {
-        points = params.outstandingMerit.examination.kyu
-      } else if (examLevel === 'dan-1') {
-        points = params.outstandingMerit.examination.dan
-      }
-    } else if (nomination.context === 'tournament') {
-      // Tournament recognition: points depend on event level and difficulty band.
-      // Use moderate as default difficulty when not specified.
-      const level = normaliseOfficialLevel(nomination.eventLevel || 'state')
-      const difficulty = resolveDifficultyBand(nomination.eventDifficultyBand || 'moderate')
-      const goldReference =
-        300 *
-        params.competition.levelFactor[level] *
-        params.competition.difficultyFactor[difficulty.band]
-      points = Math.min(
-        params.outstandingMerit.tournamentOutstandingCap,
-        params.outstandingMerit.tournamentOutstandingFactor * goldReference
-      )
-    }
-    // If context is 'other', no outstanding merit points are awarded.
-
-    if (points <= 0) continue
+    const sourceId = buildLedgerSourceId(input.athleteId, contribution.stableSourceId)
+    const identity = `${sourceId}::${contribution.categoryKey}`
+    if (seen.has(identity)) continue
+    seen.add(identity)
 
     projections.push({
-      stableSourceId: buildLedgerSourceId(input.athleteId, 'recognition', nomination.nominationId),
-      categoryKey: 'outstanding',
-      points,
-      contributionType: 'recognition',
-      occurredOn,
-      sourceEventId: nomination.eventId || null,
-    })
-  }
-
-  // ── Other families (qualification, competition, examination, development)
-  // remain unchanged – they derive from achievement records with reliable
-  // identities and do not use the old recognitionShare equal-distribution model.
-  const dateFor = (achievement: Record<string, unknown>) => {
-    const value = String(achievement.date ?? '').trim()
-    return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : ''
-  }
-  const sourceEventId = (achievement: Record<string, unknown>) =>
-    String(achievement.sourceEventId ?? '') || null
-
-  const families: Array<{
-    key: 'qualificationPoints' | 'competitionPoints' | 'examinationPoints' | 'outstandingMeritPoints' | 'developmentPoints'
-    contributionType: LedgerAwardInput['contributionType']
-    categoryKey: string
-    types: Array<(type: string) => boolean>
-  }> = [
-    {
-      key: 'qualificationPoints',
-      contributionType: 'qualification',
-      categoryKey: 'qualification',
-      types: [(type) => type.includes('belt')],
-    },
-    {
-      key: 'competitionPoints',
-      contributionType: 'competition',
-      categoryKey: 'competition',
-      types: [(type) => type.startsWith('tournament')],
-    },
-    {
-      key: 'examinationPoints',
-      contributionType: 'examination',
-      categoryKey: 'examination',
-      types: [(type) => type.includes('grading') || type.startsWith('exam')],
-    },
-    {
-      key: 'developmentPoints',
-      contributionType: 'development',
-      categoryKey: 'development',
-      types: [(type) => type.startsWith('camp') || type.startsWith('seminar')],
-    },
-  ]
-
-  for (const family of families) {
-    const matching = input.achievements.filter((achievement) => {
-      const type = String(achievement.type ?? '').toLowerCase()
-      const state = String(achievement.sourcePublicationState ?? '')
-      if (state === 'pending' || state === 'unpublished') return false
-      return family.types.some((test) => test(type))
-    })
-
-    const points = input.summary[family.key]
-    if (matching.length === 0 || points === 0) continue
-
-    const earliest = [...matching].sort((a, b) => dateFor(a).localeCompare(dateFor(b)))[0]
-    const occurredOn = dateFor(earliest)
-    // An entry without a real date is left unused rather than being dated to a
-    // fabricated value that would misrepresent when the credit was earned.
-    if (!occurredOn) continue
-
-    projections.push({
-      stableSourceId: buildLedgerSourceId(input.athleteId, family.categoryKey),
-      categoryKey: family.categoryKey,
-      points,
-      contributionType: family.contributionType,
-      occurredOn,
-      sourceEventId: sourceEventId(earliest),
+      stableSourceId: sourceId,
+      categoryKey: contribution.categoryKey,
+      points: contribution.points,
+      contributionType: contribution.contributionType,
+      occurredOn: occurredOn.slice(0, 10),
+      sourceEventId: contribution.sourceEventId ?? null,
+      sourceRecordId: contribution.sourceRecordId ?? null,
+      approvalReference: contribution.approvalReference ?? null,
+      sourceRevision: contribution.sourceRevision ?? null,
     })
   }
 

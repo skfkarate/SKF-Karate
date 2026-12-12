@@ -11,7 +11,9 @@ const revalidationMocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/server/repositories/athletes-live', () => ({
   getAllAthletesLive: athleteRepositoryMocks.getAllAthletesLive,
-  updateAthleteLive: athleteRepositoryMocks.updateAthleteLive,
+  // Publication writes only sporting columns; the spy keeps the historical
+  // assertion shape (athleteId, { achievements, currentBelt }).
+  updateAthleteSportingFieldsLive: athleteRepositoryMocks.updateAthleteLive,
 }))
 
 vi.mock('@/lib/server/revalidation', () => ({
@@ -23,7 +25,10 @@ import {
   publishSyncedEventArtifacts,
   syncStandaloneEventResultsToAthletes,
   syncTournamentResultsToAthletes,
+  unpublishSyncedEventArtifacts,
 } from '@/lib/server/event-athlete-sync'
+import { buildV3ShadowForAthlete } from '@/lib/ranking/v3-adapters'
+import { projectShadowAwards } from '@/lib/ranking/lifetime-ledger-db'
 
 describe('event-athlete-sync', () => {
   beforeEach(() => {
@@ -343,6 +348,142 @@ describe('event-athlete-sync', () => {
         ]),
       })
     )
+  })
+
+  it('carries the authoritative outcome detail (bouts, walkovers, contestability) into the achievement', async () => {
+    athleteRepositoryMocks.getAllAthletesLive.mockResolvedValue([
+      { id: 'ath_6', skfId: 'SKF24RJ006', currentBelt: 'green', achievements: [] },
+      { id: 'ath_7', skfId: 'SKF24RJ007', currentBelt: 'blue', achievements: [] },
+    ])
+
+    await syncTournamentResultsToAthletes({
+      id: 'tour_detail_1',
+      slug: 'detail-open',
+      name: 'Detail Open',
+      type: 'tournament',
+      level: 'state',
+      date: '2026-06-01',
+      results: [
+        {
+          id: 'res_detail',
+          participantId: 'p_detail',
+          athleteId: 'ath_6',
+          medal: 'silver',
+          category: 'kumite-individual',
+          wins: 4,
+          bouts: 5,
+          walkovers: 2,
+          judgedPerformance: true,
+          teamEvent: true,
+        },
+        {
+          id: 'res_uncontested',
+          participantId: 'p_uncontested',
+          athleteId: 'ath_7',
+          medal: 'gold',
+          category: 'kata-individual',
+          uncontested: true,
+          judgedPerformance: false,
+        },
+      ],
+    } as any)
+
+    const call = athleteRepositoryMocks.updateAthleteLive.mock.calls.find(
+      ([athleteId]: unknown[]) => (athleteId as string) === 'ath_6'
+    )
+    const achievement = (call![1].achievements as Array<Record<string, unknown>>).find(
+      (entry) => entry.sourceEventId === 'tour_detail_1'
+    )
+    // Four recorded wins of five bouts, of which two were walkovers, is TWO
+    // genuine wins. Walkovers are recorded as walkovers, never as wins.
+    expect(achievement).toMatchObject({
+      wins: 4,
+      bouts: 5,
+      walkovers: 2,
+      judgedPerformance: true,
+      teamEvent: true,
+    })
+
+    const uncontestedCall = athleteRepositoryMocks.updateAthleteLive.mock.calls.find(
+      ([athleteId]: unknown[]) => (athleteId as string) === 'ath_7'
+    )
+    const uncontestedAchievement = (uncontestedCall![1].achievements as Array<Record<string, unknown>>).find(
+      (entry) => entry.sourceEventId === 'tour_detail_1'
+    )
+    expect(uncontestedAchievement).toMatchObject({
+      uncontested: true,
+      judgedPerformance: false,
+    })
+  })
+
+  it('gives a re-published result the same achievement identity instead of a second one', async () => {
+    const tournament = {
+      id: 'tour_stable_1',
+      slug: 'stable-open',
+      name: 'Stable Open',
+      type: 'tournament',
+      level: 'state',
+      date: '2026-07-01',
+      results: [
+        {
+          id: 'res_stable',
+          participantId: 'p_stable',
+          athleteId: 'ath_8',
+          medal: 'gold',
+          category: 'kumite-individual',
+          difficultyLevel: 3,
+          wins: 3,
+          bouts: 3,
+          judgedPerformance: true,
+        },
+      ],
+    } as any
+
+    let storedAchievements: Array<Record<string, unknown>> = []
+    athleteRepositoryMocks.getAllAthletesLive.mockImplementation(async () => [
+      { id: 'ath_8', skfId: 'SKF24RJ008', currentBelt: 'green', achievements: storedAchievements },
+    ])
+    athleteRepositoryMocks.updateAthleteLive.mockImplementation(async (_athleteId, payload) => {
+      storedAchievements = (payload.achievements as Array<Record<string, unknown>>) || []
+    })
+
+    // First publication: sync stages the artifact, publish makes it countable.
+    await syncTournamentResultsToAthletes(tournament)
+    await publishSyncedEventArtifacts('tour_stable_1')
+    const firstPayload = athleteRepositoryMocks.updateAthleteLive.mock.calls.at(-1)![1]
+    const firstIds = (firstPayload.achievements as Array<Record<string, unknown>>).map((entry) => entry.id)
+
+    // Withdraw, then re-publish the identical result, then re-sync and publish.
+    await unpublishSyncedEventArtifacts('tour_stable_1')
+    await syncTournamentResultsToAthletes(tournament)
+    await publishSyncedEventArtifacts('tour_stable_1')
+    const secondPayload = athleteRepositoryMocks.updateAthleteLive.mock.calls.at(-1)![1]
+    const secondIds = (secondPayload.achievements as Array<Record<string, unknown>>).map((entry) => entry.id)
+
+    expect(secondIds).toEqual(firstIds)
+    expect(secondPayload.achievements).toHaveLength(1)
+    // A stable identity, never a fresh UUID per publication.
+    expect(String(firstIds[0])).toBe('ach:tourstable1:pstable:tournament:gold-kumite-individual')
+
+    // The durable projection after each synchronization must consume the SAME
+    // stable sporting identity. A re-publish therefore cannot mint a second
+    // ledger entry or additional credit.
+    const source = (achievements: unknown[]) => ({
+      id: 'ath_8',
+      skfId: 'SKF24RJ008',
+      currentBelt: 'green',
+      achievements: achievements as Array<Record<string, unknown>>,
+    })
+    const firstProjection = projectShadowAwards({
+      athleteId: 'ath_8',
+      contributions: buildV3ShadowForAthlete(source(firstPayload.achievements)).summary.contributions,
+    })
+    const secondProjection = projectShadowAwards({
+      athleteId: 'ath_8',
+      contributions: buildV3ShadowForAthlete(source(secondPayload.achievements)).summary.contributions,
+    })
+    expect(secondProjection).toEqual(firstProjection)
+    expect(firstProjection.length).toBeGreaterThan(0)
   })
 })
 

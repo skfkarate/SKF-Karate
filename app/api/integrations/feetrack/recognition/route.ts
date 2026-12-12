@@ -24,6 +24,19 @@ import { getEventByIdAdminLive } from '@/lib/server/repositories/events-live'
 
 const MAX_BODY_BYTES = 64 * 1024
 
+/**
+ * Server-side self-approval policy for recognition nominations.
+ *
+ * A staff member may not approve a nomination they created themselves. Only an
+ * explicitly configured server-side policy can allow an administrator to do so
+ * — a flag in the request body never can, because the body is supplied by the
+ * very party being authorized.
+ */
+const RECOGNITION_SELF_APPROVAL_POLICY: 'never' | 'admin' =
+  String(process.env.RECOGNITION_SELF_APPROVAL_POLICY || '').trim().toLowerCase() === 'admin'
+    ? 'admin'
+    : 'never'
+
 function assertApiKey(request: Request) {
   const expected = process.env.FEETRACK_API_KEY
   if (!expected) {
@@ -53,12 +66,63 @@ async function assertStaff(body: Record<string, unknown>): Promise<StaffActor> {
   }
 }
 
+function normalizeBranchScope(value: string | null | undefined): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function branchAccessAllowed(actor: StaffActor, branch?: string | null): boolean {
-  const scope = String(actor.branchScope || 'all').trim().toLowerCase()
+  const scope = normalizeBranchScope(actor.branchScope || 'all')
   if (!scope || scope === 'all') return true
-  if (!branch) return true
-  return String(branch).trim().toLowerCase().replace(/mpsc|mp sports club|m p sports club/, 'm p sports club')
-    === scope.replace(/mpsc|mp sports club|m p sports club/, 'm p sports club')
+  const target = normalizeBranchScope(branch)
+  // If the record has no branch label, do not grant branch-scoped actors implicit
+  // access across an unknown scope.
+  if (!target) return false
+  return target === scope
+}
+
+/**
+ * Difficulty band actually contested by this student at this event.
+ *
+ * The official event level is a property of the event, but the difficulty band
+ * is a property of the RESULT: it is the difficulty of the category the
+ * student actually contested. It is therefore read from that registered
+ * result — never guessed from the event, the request body, or a club/moderate
+ * default. When no such registered result exists the band stays unknown and
+ * the ranking surface reports `review_required`.
+ */
+function resolveContestedDifficultyBand(
+  event: Record<string, unknown> | null,
+  skfId?: string | null,
+  participantId?: string | null
+): string | null {
+  const results = Array.isArray(event?.results)
+    ? (event!.results as Record<string, unknown>[])
+    : []
+
+  const normalisedSkf = String(skfId || '').trim().toUpperCase()
+  const normalisedParticipant = String(participantId || '').trim()
+  const match = results.find((result) => (
+    (normalisedParticipant && String(result.participantId ?? '').trim() === normalisedParticipant)
+    || (normalisedSkf && String(result.skfId ?? '').trim().toUpperCase() === normalisedSkf)
+  ))
+  if (!match) return null
+
+  const numeric = Number(match.difficultyLevel)
+  if (!Number.isFinite(numeric)) return null
+  const bands: Record<number, string> = {
+    1: 'very-easy',
+    2: 'easy',
+    3: 'moderate',
+    4: 'difficult',
+    5: 'elite',
+  }
+  return bands[Math.trunc(numeric)] ?? null
 }
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {
@@ -122,6 +186,18 @@ export const POST = withRoute(
             context: String(body.context || 'tournament'),
             category: String(body.category || 'other'),
             contextExamLevel: body.contextExamLevel ? String(body.contextExamLevel) : null,
+            // The event classification and the occurrence date come from the
+            // stored event, never from the request: a nomination must not be
+            // able to declare its own difficulty band or invent a date for the
+            // recognised performance.
+            eventLevel: String((event as { level?: string } | null)?.level || '') || null,
+            eventDifficultyBand: resolveContestedDifficultyBand(
+              event as Record<string, unknown> | null,
+              body.skfId ? String(body.skfId) : null,
+              body.participantId ? String(body.participantId) : null
+            ),
+            recognitionKind: String(body.recognitionType || 'outstanding-performance') || null,
+            occurredOn: String((event as { date?: string } | null)?.date || '') || null,
             observedTechnicalExcellence: String(body.observedTechnicalExcellence || ''),
             challengeOrExpectation: String(body.challengeOrExpectation || ''),
             reason: String(body.reason || ''),
@@ -163,12 +239,18 @@ export const POST = withRoute(
           throw new ValidationError({ decision: ['decision must be approve, reject or withdraw.'] })
         }
 
+        // Self-approval policy is decided SERVER-SIDE. A request body flag can never
+        // authorize a staff member to approve their own nomination: the body
+        // itself comes from the party being authorized, so honoring `allowSelfApproval`
+        // here would make the rule client-enforced and therefore meaningless.
         const result = await reviewRecognitionNomination({
           nominationId,
           action: action2 as 'approve' | 'reject' | 'withdraw',
           reason: body.reason ? String(body.reason) : undefined,
           actor,
-          allowSelfApproval: body.allowSelfApproval === true,
+          allowSelfApproval:
+            RECOGNITION_SELF_APPROVAL_POLICY === 'admin'
+            && actor.role === 'admin',
         })
 
         if (!result.decision.allowed) {

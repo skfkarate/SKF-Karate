@@ -53,6 +53,7 @@ function recog(partial: Partial<RecognitionRecord> & { date: string }): Recognit
     recognitionKind: 'outstanding',
     context: 'tournament',
     approved: true,
+    eventId: 'evt_fixture',
     ...partial,
   } as RecognitionRecord
 }
@@ -192,7 +193,66 @@ describe('v3 competition scoring', () => {
       id: 'u', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate',
       format: 'kata', uncontested: true, judgedPerformance: false,
     })
-    expect(competitionScore([kataUncontested]).points).toBe(75)
+    expect(competitionScore([kataUncontested]).points).toBe(0)
+  })
+
+  it('scales explicit wins with level and difficulty, not placement alone', () => {
+    const nationalDifficult = comp({
+      id: 'w', date: '2024-01-01', placement: 'gold', level: 'national',
+      difficultyBand: 'difficult', verifiedWins: 2, bouts: 2,
+    })
+    // (300 gold + 30 + 25 wins) * 1.05 national * 1.25 difficult = 465.94
+    expect(competitionScore([nationalDifficult]).points).toBe(465.94)
+  })
+})
+
+describe('v3 contribution breakdown', () => {
+  it('keeps one contribution per competition result and category, and sums to the capped total', () => {
+    const result = competitionScore([
+      comp({ id: 'a_kata', date: '2024-01-01', eventId: 'evt_a', categoryKey: 'kata', format: 'kata', placement: 'gold', level: 'state', difficultyBand: 'moderate' }),
+      comp({ id: 'a_kumite', date: '2024-01-01', eventId: 'evt_a', categoryKey: 'kumite', format: 'kumite', placement: 'silver', level: 'state', difficultyBand: 'moderate', judgedPerformance: true, teamEvent: true }),
+      comp({ id: 'b_kata', date: '2024-02-01', eventId: 'evt_b', categoryKey: 'kata', format: 'kata', placement: 'bronze', level: 'state', difficultyBand: 'moderate' }),
+    ])
+    // A Kata 300 + A Kumite 110 + B Kata 150 = 560, both tournaments kept.
+    expect(result.points).toBe(560)
+    expect(result.contributions).toHaveLength(3)
+    expect(result.contributions.map((c) => c.points)).toEqual([300, 110, 150])
+    // The identity is the real result: event, participant, category,
+    // participation type and placement — not the mutable achievement row id.
+    expect(result.contributions.map((c) => c.stableSourceId)).toEqual([
+      'competition:evt_a:athlete:kata:individual:gold',
+      'competition:evt_a:athlete:kumite:team:silver',
+      'competition:evt_b:athlete:kata:individual:bronze',
+    ])
+    // Separate Kata/Kumite contributions at the same tournament, and the later
+    // tournament remains independent.
+    expect(result.contributions.filter((c) => c.sourceEventId === 'evt_a')).toHaveLength(2)
+    expect(result.contributions.filter((c) => c.sourceEventId === 'evt_b')).toHaveLength(1)
+  })
+
+  it('re-scores to identical contribution identities instead of adding a second credit', () => {
+    const records = [
+      comp({ id: 'r1', date: '2024-01-01', eventId: 'evt_1', categoryKey: 'kata', format: 'kata', placement: 'gold', level: 'state', difficultyBand: 'moderate' }),
+    ]
+    const first = competitionScore(records)
+    const second = competitionScore(records)
+    expect(second.points).toBe(first.points)
+    expect(second.contributions.map((c) => c.stableSourceId)).toEqual(
+      first.contributions.map((c) => c.stableSourceId)
+    )
+  })
+
+  it('emits qualification contributions as increments, never as repeated cumulative values', () => {
+    const result = qualificationScore([
+      qual({ id: 'brown', date: '2020-01-01', belt: 'brown-i' }),
+      qual({ id: 'shodan', date: '2024-01-01', belt: 'black' }),
+    ])
+    expect(result.points).toBe(1250)
+    expect(result.contributions.map((c) => c.points)).toEqual([900, 350])
+    expect(result.contributions.map((c) => c.stableSourceId)).toEqual([
+      'qualification:brown',
+      'qualification:shodan',
+    ])
   })
 })
 
@@ -208,7 +268,31 @@ describe('v3 difficulty resolution', () => {
       comp({ id: 'x', date: '2024-01-01', placement: 'silver', level: 'district' }),
     ])
     expect(result.flags).toContain('unknown_difficulty')
-    expect(result.points).toBe(209)
+    // An unknown difficulty band is not a moderate event: the result is retained
+    // for review and scores zero instead of being given an invented band.
+    expect(result.points).toBe(0)
+    expect(result.excludedRecordIds).toEqual(['x'])
+  })
+
+  it('never silently treats an unsupported official level as a club event', () => {
+    const result = competitionScore([
+      comp({ id: 'y', date: '2024-01-01', placement: 'gold', level: 'regional-showcase', difficultyBand: 'moderate', bouts: 2, verifiedWins: 2 }),
+    ])
+    expect(result.flags).toContain('unresolved_event_classification')
+    expect(result.points).toBe(0)
+    expect(result.excludedRecordIds).toEqual(['y'])
+  })
+
+  it('retains a historical medal with unknown performance for review rather than crediting it', () => {
+    const result = competitionScore([
+      comp({
+        id: 'h', date: '2015-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate',
+        eventId: 'evt_2015', performanceVerified: false,
+      }),
+    ])
+    expect(result.flags).toContain('unknown_competition_performance')
+    expect(result.points).toBe(0)
+    expect(result.excludedRecordIds).toEqual(['h'])
   })
 })
 
@@ -257,6 +341,14 @@ describe('v3 examination merit', () => {
       const result = examinationScore([exam({ id: outcome, date: '2024-01-01', outcome, examLevel: 'kyu' })])
       expect(result.points).toBe(0)
     }
+  })
+
+  it('never converts an unsupported exam outcome into a pass', () => {
+    const result = examinationScore([
+      { ...exam({ id: 'x', date: '2024-01-01', examLevel: 'kyu' }), outcome: 'banana' } as never,
+    ])
+    expect(result.points).toBe(0)
+    expect(result.flags).toContain('unsupported_exam_outcome')
   })
 
   it('earns the qualification increment for a double promotion without counting it as two examinations', () => {
@@ -405,8 +497,8 @@ describe('v3 lifetime philosophy', () => {
 
   it('counts immutable records once and reports duplicates', () => {
     const records: LifetimeRecord[] = [
-      comp({ id: 'dup', date: '2030-01-01', placement: 'gold', level: 'state' }),
-      comp({ id: 'dup', date: '2030-01-01', placement: 'gold', level: 'state' }),
+      comp({ id: 'dup', date: '2030-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate' }),
+      comp({ id: 'dup', date: '2030-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate' }),
     ]
     const summary = lifetimeV3Score(records)
     expect(summary.competitionPoints).toBe(300)
@@ -424,14 +516,30 @@ describe('v3 lifetime philosophy', () => {
 
   it('does not remove credit when a later category is published', () => {
     const first = lifetimeV3Score([
-      comp({ id: 'a', date: '2024-01-01', placement: 'gold', level: 'state', categoryKey: 'kumite', eventId: 'evt_x' }),
+      comp({ id: 'a', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', categoryKey: 'kumite', eventId: 'evt_x' }),
     ])
     const later = lifetimeV3Score([
-      comp({ id: 'a', date: '2024-01-01', placement: 'gold', level: 'state', categoryKey: 'kumite', eventId: 'evt_x' }),
-      comp({ id: 'b', date: '2024-01-01', placement: 'silver', level: 'state', categoryKey: 'kata', eventId: 'evt_x' }),
+      comp({ id: 'a', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', categoryKey: 'kumite', eventId: 'evt_x' }),
+      comp({ id: 'b', date: '2024-01-01', placement: 'silver', level: 'state', difficultyBand: 'moderate', categoryKey: 'kata', eventId: 'evt_x' }),
     ])
     expect(first.competitionPoints).toBe(300)
+    // The event cap is the primary category plus one additional category at the
+    // configured factor: 300 x 1.5 = 450. The second category adds, never removes.
     expect(later.competitionPoints).toBe(450)
     expect(later.competitionPoints).toBeGreaterThan(first.competitionPoints)
+  })
+
+  it('adds only the genuine increment when a second gold is published later', () => {
+    const first = competitionScore([
+      comp({ id: 'g1', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', eventId: 'evt_1' }),
+    ])
+    const later = competitionScore([
+      comp({ id: 'g1', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', eventId: 'evt_1' }),
+      comp({ id: 'g2', date: '2024-06-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', eventId: 'evt_2' }),
+    ])
+    // Independent events are independent sporting facts: the later gold adds
+    // exactly itself, and the earlier gold is never reduced.
+    expect(first.points).toBe(300)
+    expect(later.points).toBe(600)
   })
 })

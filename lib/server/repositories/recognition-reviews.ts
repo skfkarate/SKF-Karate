@@ -28,6 +28,11 @@ export interface RecognitionNomination {
   context: RecognitionContext
   category: string
   contextExamLevel: string | null
+  eventLevel: string | null
+  eventDifficultyBand: string | null
+  recognitionKind: string | null
+  /** Authoritative date of the recognised performance. */
+  occurredOn: string | null
   observedTechnicalExcellence: string
   challengeOrExpectation: string
   reason: string
@@ -60,6 +65,11 @@ export interface NominationInput {
   context: string
   category?: string
   contextExamLevel?: string | null
+  eventLevel?: string | null
+  eventDifficultyBand?: string | null
+  recognitionKind?: string | null
+  /** Authoritative occurrence date of the recognised performance. */
+  occurredOn?: string | null
   observedTechnicalExcellence: string
   challengeOrExpectation: string
   reason: string
@@ -235,6 +245,10 @@ function rowToNomination(row: Record<string, unknown>): RecognitionNomination {
       : 'other',
     category: String(row.category ?? 'other'),
     contextExamLevel: row.context_exam_level ? String(row.context_exam_level) : null,
+    eventLevel: row.event_level ? String(row.event_level) : null,
+    eventDifficultyBand: row.event_difficulty_band ? String(row.event_difficulty_band) : null,
+    recognitionKind: row.recognition_kind ? String(row.recognition_kind) : null,
+    occurredOn: row.occurred_on ? String(row.occurred_on).slice(0, 10) : null,
     observedTechnicalExcellence: String(row.observed_technical_excellence ?? ''),
     challengeOrExpectation: String(row.challenge_or_expectation ?? ''),
     reason: String(row.reason ?? ''),
@@ -320,6 +334,15 @@ export async function createRecognitionNomination(input: {
     context,
     category: input.nomination.category ?? 'other',
     context_exam_level: input.nomination.contextExamLevel ?? null,
+    event_level: input.nomination.eventLevel ?? null,
+    event_difficulty_band: input.nomination.eventDifficultyBand ?? null,
+    recognition_kind: input.nomination.recognitionKind ?? null,
+    // The occurrence date must be an ISO calendar date, and it is the date of
+    // the performance. NULL (unknown) is persisted so the ranking surface
+    // reports review_required instead of substituting an approval stamp.
+    occurred_on: /^\d{4}-\d{2}-\d{2}/.test(String(input.nomination.occurredOn ?? ''))
+      ? String(input.nomination.occurredOn).slice(0, 10)
+      : null,
     observed_technical_excellence: input.nomination.observedTechnicalExcellence.trim(),
     challenge_or_expectation: input.nomination.challengeOrExpectation.trim(),
     reason: input.nomination.reason.trim(),

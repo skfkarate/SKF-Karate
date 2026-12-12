@@ -7,8 +7,13 @@ import { buildShadowComparison } from '@/lib/ranking/v3-ledger'
 import { readDurableLedgerScore } from '@/lib/ranking/lifetime-ledger-db'
 import { listApprovedRecognitionsForSkfId } from '@/lib/server/repositories/recognition-reviews'
 import type { ApprovedRecognition } from '@/lib/ranking/v3-adapters'
-import { buildV3ShadowForAthlete, buildV3ShadowRows } from '@/lib/ranking/v3-adapters'
+import { buildV3ShadowForAthlete, buildV3ShadowRows, mapApprovedNominations } from '@/lib/ranking/v3-adapters'
 import { isAchievementPubliclyVisible } from '@/lib/utils/athlete-achievements'
+import {
+  buildCompetitionResultsFromAthletes,
+  getRankedAthletes,
+} from '@/lib/utils/rankings'
+import type { Athlete } from '@/data/types'
 
 const DIAGNOSTIC_ROLES = new Set(['admin', 'instructor', 'fee_manager', 'fee_viewer'])
 
@@ -16,11 +21,26 @@ function assertBranchScopeInScope(staff: { branchScope?: string }, branch?: stri
   const scope = String(staff.branchScope || 'all').trim().toLowerCase()
   if (!scope || scope === 'all') return
   const branchKey = String(branch || '').trim().toLowerCase()
-  if (!branchKey) return
-  const normalised = (value: string) => value.replace(/mpsc|mp sports club|m p sports club/, 'm p sports club')
+  // Fail closed: an unresolved branch is a refusal, never a bypass.
+  if (!branchKey) {
+    throw new AuthorizationError('This student is outside your branch scope.')
+  }
+  const normalised = (value: string) => value.replace(/mpsc|mp sales club|m p sports club|mpsc/, 'm p sports club')
   if (branchKey !== normalised(scope)) {
     throw new AuthorizationError('This student is outside your branch scope.')
   }
+}
+
+/**
+ * The verified current qualification is part of the authoritative input.
+ * Where examination history is incomplete, the staff-verified current belt is
+ * the only real evidence of what the student has earned.
+ */
+function qualificationBaselineOf(athlete: { currentBelt?: string; updatedAt?: string }) {
+  const belt = String(athlete.currentBelt || '').trim()
+  const verifiedOn = String(athlete.updatedAt || '').trim()
+  if (!belt || !/^\d{4}-\d{2}-\d{2}/.test(verifiedOn)) return null
+  return { belt, verifiedOn: verifiedOn.slice(0, 10), source: 'baseline' as const }
 }
 
 function assertApiKey(request: Request) {
@@ -40,6 +60,18 @@ async function readStaff(request: Request) {
     throw new AuthorizationError('This role cannot read ranking previews.')
   }
   return staff
+}
+
+/**
+ * Canonical legacy ranking for comparison. This uses the same engine as the
+ * public/legacy ranking pages; it is never reconstructed from a loose sum of
+ * achievement rows.
+ */
+function canonicalLegacyByAthlete(athletes: Record<string, unknown>[]) {
+  const legacyAthletes = athletes as unknown as Athlete[]
+  const results = buildCompetitionResultsFromAthletes(legacyAthletes)
+  const ranked = getRankedAthletes(legacyAthletes, results)
+  return new Map(ranked.map((entry) => [entry.athleteId, entry.totalPoints]))
 }
 
 /**
@@ -76,6 +108,8 @@ export const GET = withRoute(
       const achievements = (athlete.achievements || []) as Parameters<
         typeof buildV3ShadowForAthlete
       >[0]['achievements']
+      const { nominations } = await listApprovedRecognitionsForSkfId(skfId)
+      const approvedRecognitions = mapApprovedNominations(nominations)
       const preview = buildV3ShadowForAthlete({
         id: athlete.id,
         skfId: athlete.skfId,
@@ -84,14 +118,26 @@ export const GET = withRoute(
         branchName: athlete.branchName,
         currentBelt: athlete.currentBelt,
         achievements,
+        approvedRecognitions,
+        qualificationBaseline: qualificationBaselineOf(athlete),
       })
+
+      const identityId = String(athlete.id || athlete.skfId || '')
+      const legacyMap = canonicalLegacyByAthlete([
+        { ...(athlete as unknown as Record<string, unknown>), id: identityId },
+      ])
+      const legacyTotalPoints = legacyMap.get(identityId) ?? 0
 
       // READ-ONLY. Writing the shadow projection is a separate authorized
       // mutation (POST /api/admin/ranking-ledger with action project_athlete).
       const durable = await readDurableLedgerScore(String(athlete.id))
       return Response.json({
         success: true,
-        data: { ...preview, ledger: { written: [], durable } },
+        data: {
+          ...preview,
+          legacyRanking: { athleteId: identityId, totalPoints: legacyTotalPoints },
+          ledger: { written: [], durable },
+        },
       })
     }
 
@@ -114,24 +160,22 @@ export const GET = withRoute(
     const approvedNomsBySkfId = new Map<string, ApprovedRecognition[]>()
     await Promise.all([...new Set(scopedSkfIds)].map(async (skfId) => {
       const { nominations } = await listApprovedRecognitionsForSkfId(skfId)
-      approvedNomsBySkfId.set(
-        skfId,
-        nominations.map((nomination) => ({
-          nominationId: nomination.id,
-          skfId: nomination.skfId ?? '',
-          eventId: nomination.eventId,
-          participantId: nomination.participantId,
-          category: nomination.category,
-          context: nomination.context,
-          contextExamLevel: nomination.contextExamLevel,
-          occurredOn: nomination.approvedAt || nomination.createdAt || '',
-        }))
-      )
+      approvedNomsBySkfId.set(skfId, mapApprovedNominations(nominations))
     }))
 
     // Pending or withdrawn event achievements never enter the shadow ranking.
     const visible = scopedAthletes.map((athlete) => ({
-      id: String(athlete.id ?? ''),
+      // The verified qualification baseline travels with the row so the
+      // population table and the durable projection use the same evidence.
+      // Keep the complete athlete record so the canonical legacy engine sees
+      // status/joinDate/currentBelt exactly as it does on the ranking pages.
+      // Only the achievement visibility filter is applied here.
+      ...athlete,
+      // A single identity is used by the shadow row, the canonical legacy map
+      // and the comparison. Never let one side fall back to skfId while the
+      // other keeps an empty id.
+      qualificationBaseline: qualificationBaselineOf(athlete),
+      id: String(athlete.id || athlete.skfId || ''),
       skfId: String(athlete.skfId ?? ''),
       firstName: String(athlete.firstName ?? ''),
       lastName: String(athlete.lastName ?? ''),
@@ -163,21 +207,18 @@ export const GET = withRoute(
         })
       }
     }
-    // Build a minimal ledger state from the visible athletes' legacy achievement
-    // points (from the original award records), not from the durable shadow ledger.
-    // The durable lifetime ledger is a v3 shadow projection; the legacy ranking
-    // engine uses the original pointsAwarded from achievement records.
-    const legacyByAthlete = new Map<string, number>()
-    for (const row of rows) {
-      legacyByAthlete.set(row.athleteId, row.legacyAchievementPoints)
-    }
+    // Canonical legacy ranking: the same engine used by the legacy ranking
+    // pages, keyed by the same athlete identity the shadow row uses. A loose
+    // sum of achievement rows is NOT the legacy ranking and must not be
+    // presented as if it were.
+    const legacyByAthlete = canonicalLegacyByAthlete(visible)
 
     const comparison = buildShadowComparison({
       legacy: visible.map((athlete) => ({
-        athleteId: String(athlete.id ?? athlete.skfId ?? ''),
+        athleteId: String(athlete.id ?? ''),
         skfId: String(athlete.skfId ?? ''),
         athleteName: `${athlete.firstName ?? ''} ${athlete.lastName ?? ''}`.trim(),
-        totalPoints: legacyByAthlete.get(athlete.skfId ?? '') ?? 0,
+        totalPoints: legacyByAthlete.get(String(athlete.id ?? '')) ?? 0,
       })),
       shadow: rows.map((row) => ({ athleteId: row.athleteId, totalPoints: row.shadowTotalPoints })),
     })

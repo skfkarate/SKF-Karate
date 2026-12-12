@@ -2,6 +2,7 @@ import { AuthenticationError, AuthorizationError, NotFoundError, ValidationError
 import { withRoute } from '@/src/server/lib/route'
 import { timingSafeStringEqual } from '@/src/server/lib/security'
 import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
+import { canAccessBranch } from '@/lib/server/auth/branch-scope'
 import { getAthleteBySkfIdLive } from '@/lib/server/repositories/athletes-live'
 import { buildRankingDiagnostics } from '@/lib/ranking/diagnostics'
 
@@ -37,7 +38,7 @@ export const GET = withRoute(
   { rateLimit: { tier: 'authed' } },
   async ({ request }) => {
     assertApiKey(request)
-    await readStaff(request)
+    const staff = await readStaff(request)
 
     const skfId = String(new URL(request.url).searchParams.get('skfId') || '').trim()
     if (!skfId) {
@@ -46,6 +47,13 @@ export const GET = withRoute(
 
     const athlete = await getAthleteBySkfIdLive(skfId)
     if (!athlete) throw new NotFoundError('Athlete not found.')
+
+    // Branch scope is part of the diagnostic authority too: a scoped staff
+    // member must not be able to read another branch's points by SKF ID.
+    const scope = (staff as { branchScope?: string }).branchScope
+    if (!canAccessBranch(scope, athlete.branchName)) {
+      throw new AuthorizationError('This student is outside your branch scope.')
+    }
 
     const diagnostics = buildRankingDiagnostics({
       skfId: athlete.skfId,

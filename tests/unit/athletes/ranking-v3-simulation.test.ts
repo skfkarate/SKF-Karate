@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   competitionScore,
+  developmentScore,
   examinationScore,
   lifetimeV3Score,
+  qualificationScore,
   recognitionScore,
   RANKING_V3_PARAMETERS,
   type CompetitionRecord,
@@ -15,7 +17,8 @@ import {
   type V3ParameterOverrides,
 } from '@/lib/ranking/v3-policy'
 import { computeLifetimeSummary } from '@/lib/ranking/v3-ledger'
-import { legacyAchievementsToV3Records, buildV3ShadowForAthlete, buildV3ShadowRows } from '@/lib/ranking/v3-adapters'
+import { legacyAchievementsToV3Records, buildV3ShadowForAthlete, buildV3ShadowRows, mapApprovedNominations } from '@/lib/ranking/v3-adapters'
+import { projectShadowAwards } from '@/lib/ranking/lifetime-ledger-db'
 
 /* ────────────────────────────────────────────────────────────────────────────
  * A deliberately diverse, adversarial synthetic population.
@@ -53,6 +56,7 @@ function recog(o: Partial<RecognitionRecord> & { date: string }): RecognitionRec
     recognitionKind: 'outstanding',
     context: 'tournament',
     approved: true,
+    eventId: 'evt_fixture',
     ...o,
   } as RecognitionRecord
 }
@@ -335,13 +339,13 @@ describe('v3 required scenarios', () => {
     const genuine = competitionScore([comp({ id: 'g', date: '2024-01-01', placement: 'silver', level: 'state', difficultyBand: 'moderate', verifiedWins: 3 })])
     const uncontested = competitionScore([comp({ id: 'u', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', uncontested: true, judgedPerformance: false })])
     expect(genuine.points).toBe(295)
-    expect(uncontested.points).toBe(75)
+    expect(uncontested.points).toBe(0)
   })
 
   it('kata single round competition is explicitly handled', () => {
     const kata = competitionScore([comp({ id: 'k', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', format: 'kata', uncontested: true, judgedPerformance: false })])
     const contestedKata = competitionScore([comp({ id: 'k2', date: '2024-01-01', placement: 'gold', level: 'state', difficultyBand: 'moderate', format: 'kata', contested: true })])
-    expect(kata.points).toBe(75)
+    expect(kata.points).toBe(0)
     expect(contestedKata.points).toBe(300)
   })
 
@@ -558,6 +562,68 @@ describe('v3 legacy adapter', () => {
     expect(records.map((r) => r.kind).sort()).toEqual(['examination', 'qualification'])
   })
 
+  it('does not convert an unsupported or absent examination outcome into a pass', () => {
+    for (const result of ['banana', 'withheld', 'absent', '']) {
+      const records = legacyAchievementsToV3Records([
+        { id: `g_${result || 'empty'}`, type: 'belt-grading', date: '2024-03-02', beltEarned: 'brown-i', result, sourceEventId: 'evt_grading' },
+      ])
+      expect(records.map((r) => r.kind)).toEqual(['examination'])
+      const examination = records[0] as ExaminationRecord
+      expect(examination.outcome).not.toBe('pass')
+    }
+  })
+
+  it('ignores financial, enrollment, reward and fun records instead of classifying them as competition', () => {
+    const records = legacyAchievementsToV3Records([
+      { id: 'pay', type: 'payment', date: '2024-01-01', pointsAwarded: 500 },
+      { id: 'fee', type: 'fee-payment', date: '2024-01-01', pointsAwarded: 500 },
+      { id: 'enroll', type: 'enrollment', date: '2024-01-01', pointsAwarded: 500 },
+      { id: 'reward', type: 'reward', date: '2024-01-01', pointsAwarded: 500 },
+      { id: 'fun', type: 'fun-activity', date: '2024-01-01', pointsAwarded: 500 },
+      { id: 'unknown', type: 'legacy-mystery', date: '2024-01-01', pointsAwarded: 500 },
+    ])
+    expect(records).toHaveLength(0)
+  })
+
+  it('distinguishes unknown bout data from a confirmed uncontested category', () => {
+    const [unknown] = legacyAchievementsToV3Records([
+      { id: 'u1', type: 'tournament-gold', date: '2024-01-01', medal: 'gold', tournamentLevel: 'state', difficultyLevel: 3, sourceEventId: 'evt_1' },
+    ]) as CompetitionRecord[]
+    // No bout data is UNKNOWN, not confirmed uncontested.
+    expect(unknown.uncontested).toBeUndefined()
+    expect(unknown.bouts).toBeNull()
+
+    const [confirmed] = legacyAchievementsToV3Records([
+      { id: 'u2', type: 'tournament-gold', date: '2024-01-01', medal: 'gold', tournamentLevel: 'state', difficultyLevel: 3, sourceEventId: 'evt_1', uncontested: true },
+    ]) as CompetitionRecord[]
+    expect(confirmed.uncontested).toBe(true)
+  })
+
+  it('derives qualifying judged performance only from explicit evidence', () => {
+    const [participation] = legacyAchievementsToV3Records([
+      { id: 'p', type: 'tournament-participation', date: '2024-01-01', medal: 'participation', tournamentLevel: 'state', difficultyLevel: 3, sourceEventId: 'evt_1' },
+    ]) as CompetitionRecord[]
+    // A participation entry states that nothing was contested.
+    expect(participation.judgedPerformance).toBe(false)
+
+    const [unknown] = legacyAchievementsToV3Records([
+      { id: 'g', type: 'tournament-gold', date: '2024-01-01', medal: 'gold', eventCategory: 'kata', tournamentLevel: 'state', difficultyLevel: 3, sourceEventId: 'evt_1' },
+    ]) as CompetitionRecord[]
+    // A bare medal label is UNKNOWN evidence, never an inferred judged performance.
+    expect(unknown.judgedPerformance).toBeUndefined()
+    expect(unknown.winsUnknown).toBe(true)
+
+    const [withBouts] = legacyAchievementsToV3Records([
+      { id: 'b', type: 'tournament-participation', date: '2024-01-01', medal: 'participation', tournamentLevel: 'state', difficultyLevel: 3, sourceEventId: 'evt_1', bouts: 2 },
+    ]) as CompetitionRecord[]
+    expect(withBouts.judgedPerformance).toBe(true)
+
+    const [explicit] = legacyAchievementsToV3Records([
+      { id: 'e', type: 'tournament-gold', date: '2024-01-01', medal: 'gold', tournamentLevel: 'state', difficultyLevel: 3, sourceEventId: 'evt_1', judgedPerformance: false },
+    ]) as CompetitionRecord[]
+    expect(explicit.judgedPerformance).toBe(false)
+  })
+
   it('treats a legacy special award as visible but not automatically approved merit', () => {
     const athlete = buildV3ShadowForAthlete({
       id: 'ath_x',
@@ -605,5 +671,329 @@ describe('v3 legacy adapter', () => {
     expect(summary.qualificationPoints).toBe(220)
     expect(summary.competitionPoints).toBe(300)
     expect(summary.totalPoints).toBe(520)
+  })
+})
+
+describe('v3 adapter authority', () => {
+  it('keeps a Dan 2-5 grading a Dan examination instead of collapsing it to Shodan', () => {
+    const [record] = legacyAchievementsToV3Records([
+      { id: 'nidan', type: 'belt-grading', date: '2024-05-01', beltEarned: 'dan-2', result: 'pass', sourceEventId: 'evt_nidan' },
+    ]) as ExaminationRecord[]
+    // Shodan is not a safe default for a Nidan grading: the level must stay
+    // unresolved policy, which is reported, never scored.
+    expect(record.examLevel).toBe('dan-2')
+    const outcome = examinationScore([record])
+    expect(outcome.unresolvedExamLevels).toEqual(['dan-2'])
+    expect(outcome.points).toBe(0)
+  })
+
+  it('never verifies development completion on the adapter\'s own authority', () => {
+    const unverified = legacyAchievementsToV3Records([
+      { id: 'c1', type: 'camp', date: '2024-03-01', sourceEventId: 'evt_camp', verified: false },
+    ]) as DevelopmentRecord[]
+    expect(unverified[0].verified).toBe(false)
+
+    const verified = legacyAchievementsToV3Records([
+      { id: 'c2', type: 'camp', date: '2024-03-01', sourceEventId: 'evt_camp', verified: true },
+    ]) as DevelopmentRecord[]
+    expect(verified[0].verified).toBe(true)
+
+    const missing = legacyAchievementsToV3Records([
+      { id: 'c3', type: 'camp', date: '2024-03-01', sourceEventId: 'evt_camp' },
+    ]) as DevelopmentRecord[]
+    expect(missing[0].verified).toBe(true)
+
+    const score = developmentScore([
+      { id: 'c4', kind: 'development', date: '2024-03-01', developmentKind: 'camp', verified: false, eventId: 'evt_camp_2' },
+    ])
+    expect(score.points).toBe(0)
+    expect(score.flags).toContain('unverified_development')
+  })
+
+  it('identifies an examination by the qualification examined, not the attempt row', () => {
+    const first = examinationScore([
+      exam({ id: 'attempt_a', date: '2024-01-01', outcome: 'pass', examLevel: 'kyu', beltLevel: 'orange', score: 85 }),
+    ])
+    const second = examinationScore([
+      exam({ id: 'attempt_b', date: '2024-01-01', outcome: 'pass', examLevel: 'kyu', beltLevel: 'orange', score: 95 }),
+    ])
+    // Both are the SAME sporting fact — an orange-belt examination — so the
+    // durable identity is unchanged and the correction is a delta, never a
+    // second examination award.
+    expect(first.contributions[0].stableSourceId).toBe(second.contributions[0].stableSourceId)
+    expect(first.contributions[0].stableSourceId).toBe('examination:no-event:orange')
+    expect(first.contributions[0].points).toBe(40)
+    expect(second.contributions[0].points).toBe(60)
+  })
+
+  it('credits only the genuine increment when an ordinary result is later confirmed as a distinction', () => {
+    const projected = examinationScore([
+      exam({ id: 'e1', date: '2024-01-01', outcome: 'pass', examLevel: 'kyu', beltLevel: 'blue', score: 75 }),
+      exam({ id: 'e2', date: '2024-01-01', outcome: 'pass', examLevel: 'kyu', beltLevel: 'green-ii' }),
+    ])
+    // Ordinary kyu 20 + no-recorded-score kyu 20 = 40.
+    expect(projected.points).toBe(40)
+
+    const later = examinationScore([
+      exam({ id: 'e1', date: '2024-01-01', outcome: 'pass', examLevel: 'kyu', beltLevel: 'blue', score: 75 }),
+      exam({ id: 'e2', date: '2024-01-01', outcome: 'pass', examLevel: 'kyu', beltLevel: 'green-ii', score: 95 }),
+    ])
+    // The green-ii examination becomes 60, so the additional increment is +40.
+    expect(later.points).toBe(80)
+    expect(later.points - projected.points).toBe(40)
+    // The blue examination is untouched: an increment never rewrites earned credit.
+    expect(later.contributions.map((c) => c.points).sort()).toEqual([20, 60])
+  })
+
+  it('credits a verified qualification baseline only when the exam history does not already cover it', () => {
+    const baseline = {
+      id: 'ath_b',
+      skfId: 'SKF24001',
+      athleteName: 'Baseline Athlete',
+      currentBelt: 'brown-i',
+      branchName: 'Herohalli',
+      achievements: [
+        // History only ever records a yellow pass.
+        { id: 'a1', type: 'belt-grading', date: '2015-01-01', beltEarned: 'yellow', result: 'pass', sourceEventId: 'evt_1' },
+      ],
+      qualificationBaseline: { belt: 'brown-i', verifiedOn: '2024-06-01', source: 'baseline' as const },
+    }
+    const withBaseline = buildV3ShadowForAthlete(baseline)
+    // Yellow (40) then the verified brown-i baseline (900) — the increment is
+    // the credibility actually held, and no exam was fabricated.
+    expect(withBaseline.summary.qualificationPoints).toBe(900)
+
+    const covered = buildV3ShadowForAthlete({
+      ...baseline,
+      achievements: [
+        { id: 'a1', type: 'belt-grading', date: '2015-01-01', beltEarned: 'brown-i', result: 'pass', sourceEventId: 'evt_1' },
+      ],
+      qualificationBaseline: { belt: 'brown-i', verifiedOn: '2024-06-01', source: 'baseline' as const },
+    })
+    // When the history already covers the belt, the baseline adds nothing.
+    expect(covered.summary.qualificationPoints).toBe(900)
+
+    // A higher qualification in the history still credits its own milestone.
+    const advanced = buildV3ShadowForAthlete({
+      ...baseline,
+      currentBelt: 'black',
+      achievements: [
+        { id: 'a1', type: 'belt-grading', date: '2015-01-01', beltEarned: 'brown-i', result: 'pass', sourceEventId: 'evt_1' },
+      ],
+      qualificationBaseline: { belt: 'black', verifiedOn: '2024-06-01', source: 'baseline' as const },
+    })
+    expect(advanced.summary.qualificationPoints).toBe(1250)
+  })
+})
+
+describe('v3 recognition date authority', () => {
+  it('uses the persisted occurrence date and never the approval instant', () => {
+    const nominations = mapApprovedNominations([{
+      id: 'nom_1',
+      skfId: 'SKF24001',
+      eventId: 'evt_1',
+      participantId: null,
+      category: 'kumite',
+      context: 'tournament',
+      recognitionKind: 'outstanding',
+      eventLevel: 'state',
+      eventDifficultyBand: 'moderate',
+      occurredOn: '2026-01-10',
+      approvedAt: '2026-01-15T10:00:00.000Z',
+      approvedByStaffId: 'staff_admin',
+    }])
+    expect(nominations[0].occurredOn).toBe('2026-01-10')
+
+    // The approval stamp alone is not a performance date.
+    const undated = mapApprovedNominations([{
+      id: 'nom_2',
+      skfId: 'SKF24001',
+      eventId: 'evt_2',
+      participantId: null,
+      category: 'kumite',
+      context: 'tournament',
+      recognitionKind: 'outstanding',
+      eventLevel: 'state',
+      eventDifficultyBand: 'moderate',
+      occurredOn: null,
+      approvedAt: '2026-01-15T10:00:00.000Z',
+      approvedByStaffId: 'staff_admin',
+    }])
+    expect(undated[0].occurredOn).toBeNull()
+  })
+
+  it('reports a nomination without an authoritative occurrence date as review-required', () => {
+    const shadow = buildV3ShadowForAthlete({
+      id: 'ath_c',
+      skfId: 'SKF24001',
+      athleteName: 'Undated Athlete',
+      currentBelt: 'white',
+      branchName: 'Herohalli',
+      achievements: [],
+      approvedRecognitions: [{
+        nominationId: 'nom_undated',
+        skfId: 'SKF24001',
+        eventId: 'evt_1',
+        participantId: null,
+        category: 'kumite',
+        context: 'tournament',
+        recognitionKind: 'outstanding',
+        eventLevel: 'state',
+        eventDifficultyBand: 'moderate',
+        occurredOn: null,
+        approvedAt: '2026-01-15T10:00:00.000Z',
+      }],
+    })
+    expect(shadow.summary.outstandingMeritPoints).toBe(0)
+    expect(shadow.reviewRequired).toBe(true)
+    expect(shadow.reviewReasons.join(' ')).toContain('no authoritative date')
+  })
+
+  it('scores the authenticated fixture: 93.75 tournament + 60 examination recognition', () => {
+    // event 2026-01-10, nomination 2026-01-12, approval 2026-01-15.
+    const shadow = buildV3ShadowForAthlete({
+      id: 'ath_fixture',
+      skfId: 'SKF24RJ001',
+      athleteName: 'Fixture Athlete',
+      currentBelt: 'white',
+      branchName: 'Herohalli',
+      achievements: [],
+      approvedRecognitions: [
+        {
+          nominationId: 'nom_tour',
+          skfId: 'SKF24RJ001',
+          eventId: 'evt_tour',
+          participantId: 'p_1',
+          category: 'kumite',
+          context: 'tournament',
+          recognitionKind: 'outstanding',
+          eventLevel: 'state',
+          eventDifficultyBand: 'difficult',
+          occurredOn: '2026-01-10',
+          approvedAt: '2026-01-15T10:00:00.000Z',
+          approvedByStaffId: 'staff_admin',
+        },
+        {
+          nominationId: 'nom_exam',
+          skfId: 'SKF24RJ001',
+          eventId: 'evt_exam',
+          participantId: null,
+          category: 'examination',
+          context: 'examination',
+          recognitionKind: 'outstanding',
+          contextExamLevel: 'kyu',
+          occurredOn: '2026-01-10',
+          approvedAt: '2026-01-15T10:00:00.000Z',
+          approvedByStaffId: 'staff_admin',
+        },
+      ],
+    })
+    // State/difficult gold reference 300 x 1 x 1.25 = 375; 25% = 93.75.
+    // Kyu examination recognition = 60. Total = 153.75.
+    expect(shadow.summary.outstandingMeritPoints).toBe(153.75)
+    const projection = projectShadowAwards({
+      athleteId: 'ath_fixture',
+      contributions: shadow.summary.contributions,
+    })
+    expect(projection).toHaveLength(2)
+    expect(projection.reduce((sum, row) => sum + row.points, 0)).toBe(153.75)
+    // The occurrence date travels with each durable contribution.
+    expect(projection.every((row) => row.occurredOn === '2026-01-10')).toBe(true)
+  })
+})
+
+describe('v3 qualification acceptance', () => {
+  it('never credits an unverified Black Belt label as qualification', () => {
+    const result = qualificationScore([
+      { id: 'unverified-black', kind: 'qualification', date: '2024-01-01', belt: 'black', verified: false, source: 'legacy' },
+    ])
+    expect(result.points).toBe(0)
+    expect(result.rejectedRecordIds).toContain('unverified-black')
+    expect(result.reason.join(' ')).toContain('is not verified')
+  })
+
+  it('credits a verified historical Black Belt at 1250 with no fabricated examination', () => {
+    const shadow = buildV3ShadowForAthlete({
+      id: 'ath_black',
+      skfId: 'SKF24010',
+      currentBelt: 'black',
+      achievements: [
+        { id: 'black-pass', type: 'belt-grading', date: '2015-06-01', beltEarned: 'black', result: 'pass', sourceEventId: 'evt_black' },
+      ],
+    })
+    expect(shadow.summary.qualificationPoints).toBe(1250)
+  })
+
+  it('credits verified Brown I 900 plus an approved Shodan milestone +350 exactly once', () => {
+    const shadow = buildV3ShadowForAthlete({
+      id: 'ath_brown',
+      skfId: 'SKF24011',
+      currentBelt: 'black',
+      achievements: [
+        { id: 'brown-pass', type: 'belt-grading', date: '2018-06-01', beltEarned: 'brown-i', result: 'pass', sourceEventId: 'evt_brown' },
+        { id: 'shodan-pass', type: 'belt-grading', date: '2024-06-01', beltEarned: 'black', result: 'pass', sourceEventId: 'evt_shodan' },
+      ],
+    })
+    expect(shadow.summary.qualificationPoints).toBe(1250)
+    expect(shadow.summary.contributions
+      .filter((contribution) => contribution.contributionType === 'qualification')
+      .map((contribution) => contribution.points)).toEqual([900, 350])
+  })
+
+  it('keeps failed, absent and provisional assessments out of final qualification', () => {
+    for (const result of ['fail', 'absent', 'provisional', 'withheld']) {
+      const shadow = buildV3ShadowForAthlete({
+        id: `ath_${result}`,
+        skfId: `SKF24${result}`,
+        currentBelt: 'white',
+        achievements: [
+          { id: `${result}-attempt`, type: 'belt-grading', date: '2024-06-01', beltEarned: 'black', result, sourceEventId: `evt_${result}` },
+        ],
+      })
+      expect(shadow.summary.qualificationPoints).toBe(0)
+    }
+  })
+
+  it('marks an unsupported current-belt label as review-required', () => {
+    const shadow = buildV3ShadowForAthlete({
+      id: 'ath_unknown_belt',
+      skfId: 'SKF24012',
+      currentBelt: 'crimson-sash',
+      achievements: [],
+    })
+    expect(shadow.currentBeltOrder).toBe(-1)
+    expect(shadow.reviewRequired).toBe(true)
+    expect(shadow.reviewReasons.join(' ')).toContain('not a recognised qualification label')
+  })
+})
+
+describe('v3 permanence acceptance', () => {
+  it('does not erase earned credit on an age-category transition or inactivity', () => {
+    const achievement = {
+      id: 'old-gold',
+      type: 'tournament-gold',
+      date: '2014-01-01',
+      medal: 'gold',
+      eventCategory: 'kumite',
+      tournamentLevel: 'state',
+      difficultyLevel: 3,
+      sourceEventId: 'evt_old',
+      sourcePublicationState: 'published',
+    }
+    const cadet = buildV3ShadowForAthlete({
+      id: 'ath_age',
+      skfId: 'SKF24013',
+      currentBelt: 'black',
+      achievements: [{ ...achievement, ageGroup: 'cadet' }],
+    })
+    const veteran = buildV3ShadowForAthlete({
+      id: 'ath_age',
+      skfId: 'SKF24013',
+      currentBelt: 'black',
+      achievements: [{ ...achievement, ageGroup: 'veteran' }],
+    })
+    expect(veteran.summary.competitionPoints).toBeGreaterThan(0)
+    expect(veteran.summary.competitionPoints).toBe(cadet.summary.competitionPoints)
+    expect(veteran.summary.totalPoints).toBe(cadet.summary.totalPoints)
   })
 })

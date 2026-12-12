@@ -9,7 +9,7 @@
  *   - pending or withdrawn event achievements are excluded.
  */
 
-import { lifetimeV3Score, normaliseBelt, normaliseDan, normaliseRecognitionKind, beltOrder } from './v3-policy'
+import { lifetimeV3Score, normaliseBelt, normaliseDan, normaliseExamOutcome, normaliseExamLevel, normaliseRecognitionKind, beltOrder } from './v3-policy'
 import type {
   CompetitionRecord,
   DevelopmentRecord,
@@ -48,6 +48,13 @@ export type LegacyAchievement = Record<string, unknown> & {
   difficultyLevel?: unknown
   wins?: unknown
   bouts?: unknown
+  walkovers?: unknown
+  uncontested?: unknown
+  judgedPerformance?: unknown
+  teamEvent?: unknown
+  verified?: unknown
+  sourceEventType?: unknown
+  sourceEventDifficultyBand?: unknown
   sourcePublicationState?: unknown
 }
 
@@ -58,10 +65,69 @@ export type ApprovedRecognition = {
   participantId: string | null
   category: string
   context: string
+  recognitionKind?: string | null
   eventLevel?: string | null
   eventDifficultyBand?: string | null
   contextExamLevel?: string | null
   occurredOn?: string | null
+  approvedByStaffId?: string | null
+  approvedAt?: string | null
+}
+
+export type ApprovedNominationSource = {
+  id: string
+  skfId: string | null
+  eventId: string
+  participantId: string | null
+  category: string
+  context: string
+  contextExamLevel?: string | null
+  recognitionKind?: string | null
+  /** Persisted authoritative occurrence date of the recognised performance. */
+  occurredOn?: string | null
+  approvedAt?: string | null
+  approvedByStaffId?: string | null
+  eventLevel?: string | null
+  eventDifficultyBand?: string | null
+}
+
+/**
+ * Authoritative nomination -> ranking input. The occurrence date is ONLY the
+ * date persisted on the nomination (the date of the recognised performance).
+ * `approvedAt` is deliberately never substituted for it: an approval stamp is
+ * the date of the paperwork decision, not of the sporting performance. A
+ * nomination without a persisted occurrence date stays review-required instead
+ * of being dated from the approval or the row creation time.
+ */
+export function mapApprovedNominations(
+  nominations: ApprovedNominationSource[]
+): ApprovedRecognition[] {
+  return nominations
+    .filter((nomination) => Boolean(String(nomination.eventId || '').trim()))
+    .map((nomination) => ({
+      nominationId: nomination.id,
+      skfId: nomination.skfId ?? '',
+      eventId: nomination.eventId,
+      participantId: nomination.participantId,
+      category: nomination.category,
+      context: nomination.context,
+      recognitionKind: nomination.recognitionKind ?? null,
+      eventLevel: nomination.eventLevel ?? null,
+      eventDifficultyBand: nomination.eventDifficultyBand ?? null,
+      contextExamLevel: nomination.contextExamLevel ?? null,
+      occurredOn: nomination.occurredOn ?? null,
+      approvedByStaffId: nomination.approvedByStaffId ?? null,
+      approvedAt: nomination.approvedAt ?? null,
+    }))
+}
+
+export type QualificationBaseline = {
+  /** Authoritative verified current qualification. */
+  belt: string
+  /** Authoritative date this qualification was verified. Never fabricated. */
+  verifiedOn: string
+  /** Where the baseline came from. `baseline` means the athlete's record. */
+  source?: QualificationRecord['source']
 }
 
 export type AthleteSource = {
@@ -79,6 +145,16 @@ export type AthleteSource = {
    * merit: a recognitionStatus copied from a result form is never trusted.
    */
   approvedRecognitions?: ApprovedRecognition[]
+  /**
+   * Authoritative verified qualification from the athlete's own record.
+   *
+   * This is what makes an athlete with incomplete examination history score a
+   * meaningful qualification baseline instead of zero: the current belt is the
+   * staff-verified fact. It is a FLOOR, never a ceiling — later milestones in
+   * the achievement history still credit their own increment, and a belt that
+   * is already covered by a verified exam is never credited twice.
+   */
+  qualificationBaseline?: QualificationBaseline | null
 }
 
 const DIFFICULTY_FROM_LEVEL: Record<number, 'very-easy' | 'easy' | 'moderate' | 'difficult' | 'elite'> = {
@@ -128,33 +204,63 @@ function competitionRecordFrom(
   const difficulty = difficultyLevel === null ? undefined : DIFFICULTY_FROM_LEVEL[Math.trunc(difficultyLevel)]
   const wins = numberOrNull(achievement.wins)
   const bouts = numberOrNull(achievement.bouts)
+  const walkovers = numberOrNull(achievement.walkovers)
 
   const category = text(achievement.eventCategory) || text(achievement.category)
+  const format: CompetitionRecord['format'] = category.toLowerCase().includes('kata')
+    ? 'kata'
+    : category.toLowerCase().includes('kumite')
+      ? 'kumite'
+      : 'mixed'
+  const placement = placementOf(achievement)
+
+  // Contestability is only "confirmed uncontested" when the record says so.
+  // Missing bout data is unknown, NOT confirmed uncontested: zeroing unknown
+  // history would be an invented penalty.
+  const confirmedUncontested = achievement.uncontested === true
+
+  // Qualifying judged performance requires recorded evidence: an explicit
+  // judged-performance flag, recorded bouts, or recorded wins. A Kata placement
+  // or a medal label alone is NOT evidence of a contested judged performance —
+  // inferring it from the label is exactly how a walkover title becomes credit.
+  // A participation entry, conversely, is an explicit statement that nothing
+  // was contested.
+  const explicitJudged = typeof achievement.judgedPerformance === 'boolean'
+    ? achievement.judgedPerformance
+    : null
+  const positiveEvidence =
+    (bouts !== null && bouts > 0)
+    || (wins !== null && wins > 0)
+    || explicitJudged === true
+  const isParticipation = placement === 'participation'
+  const judgedPerformance =
+    explicitJudged
+    ?? (confirmedUncontested ? false
+      : positiveEvidence ? true
+        : isParticipation ? false
+          : undefined)
 
   return {
     id: stableId(achievement, `competition_${index}`),
     kind: 'competition',
     date: text(achievement.date),
-    placement: placementOf(achievement),
+    placement,
     level: text(achievement.tournamentLevel) || text(achievement.sourceEventLevel),
     difficultyBand: difficulty,
     // An unknown band is reported as unresolved, not silently moderate.
     eventId: text(achievement.sourceEventId) || undefined,
     eventKey: text(achievement.sourceEventSlug) || undefined,
     categoryKey: category || undefined,
-    format: category.toLowerCase().includes('kata')
-      ? 'kata'
-      : category.toLowerCase().includes('kumite')
-        ? 'kumite'
-        : 'mixed',
+    format,
     verifiedWins: wins,
     bouts,
-    winsUnknown: wins === null,
-    // A historical record with only a participation entry and no bout data is
-    // not evidence of a contest: treat it as unconfirmed contestability.
-    uncontested: placementOf(achievement) === 'participation' && bouts === null,
-    // judgedPerformance requires actual bout evidence, not just absence of participation.
-    judgedPerformance: placementOf(achievement) !== 'participation',
+    walkovers: walkovers ?? undefined,
+    winsUnknown: wins === null && bouts === null,
+    uncontested: confirmedUncontested || undefined,
+    judgedPerformance,
+    teamEvent: achievement.teamEvent === true,
+    // The registered participant, when the source carries one.
+    participantId: text(achievement.sourceParticipantId) || undefined,
   }
 }
 
@@ -163,16 +269,27 @@ function examinationRecordFrom(
   index: number
 ): ExaminationRecord {
   const beltAwarded = text(achievement.beltEarned).toLowerCase()
-  const isBlackBelt = beltAwarded === 'black' || beltAwarded.includes('dan')
   const promotion = text(achievement.promotionType).toLowerCase()
   const score = numberOrNull(achievement.examScore)
+  const recordedResult = text(achievement.result)
+    || text(achievement.medal)
+    || text(achievement.competitionResult)
+
+  // Never convert an unsupported or missing outcome into a pass. Qualification
+  // and examination credit both require an explicit, supported outcome; a belt
+  // name alone (or an unrecognised value) is not verification of a pass.
+  const outcome = normaliseExamOutcome(recordedResult)
+
+  // The exam level is derived from what was actually attempted or awarded:
+  // a Dan-2 grading is a Dan-2 examination (unresolved policy), NOT a Shodan.
+  const examLevel = normaliseExamLevel(beltAwarded || text(achievement.grade))
 
   return {
     id: stableId(achievement, `examination_${index}`),
     kind: 'examination',
     date: text(achievement.date),
-    outcome: text(achievement.result).toLowerCase() === 'fail' ? 'fail' : 'pass',
-    examLevel: isBlackBelt ? 'dan-1' : 'kyu',
+    outcome,
+    examLevel,
     beltLevel: beltAwarded || undefined,
     qualificationAwarded: beltAwarded || null,
     promotion: promotion === 'double' || promotion === 'triple' ? promotion : 'single',
@@ -187,14 +304,21 @@ function examinationRecordFrom(
 function qualificationRecordFrom(
   achievement: LegacyAchievement,
   index: number
-): QualificationRecord {
+): QualificationRecord | null {
   const belt = text(achievement.beltEarned).toLowerCase()
-  const resolved = normaliseBelt(belt) ? belt : normaliseDan(belt) ? belt : 'white'
+  const resolvedBelt = normaliseBelt(belt) ?? normaliseDan(belt)
+  // A qualification is only real when the belt itself is recognised. Never
+  // substitute `white` for missing evidence.
+  if (!resolvedBelt) return null
+
+  // The qualification increment is durable identity only alongside a confirmed
+  // pass: the belt name on a failed or unconfirmed attempt is history, not
+  // a qualification.
   return {
     id: `${stableId(achievement, `qualification_${index}`)}::qualification`,
     kind: 'qualification',
     date: text(achievement.date),
-    belt: resolved,
+    belt: resolvedBelt,
     verified: true,
     source: 'exam',
   }
@@ -209,7 +333,8 @@ function recognitionRecordFrom(
     id: `${stableId(achievement, `recognition_${index}`)}::recognition`,
     kind: 'recognition',
     date: text(achievement.date),
-    recognitionKind: recognitionKind ?? 'technique',
+    // An unknown kind is never silently upgraded to an award category.
+    recognitionKind: recognitionKind ?? '',
     context: text(achievement.sourceEventType).toLowerCase() === 'grading' ? 'examination' : 'tournament',
     // Only an explicitly approved recognition earns outstanding merit. Legacy
     // records with no approval state are treated as not-approved so historical
@@ -217,8 +342,9 @@ function recognitionRecordFrom(
     approved: false,
     eventId: text(achievement.sourceEventId) || undefined,
     eventKey: text(achievement.sourceEventSlug) || undefined,
-    eventLevel: text(achievement.sourceEventLevel) || undefined,
-    contextExamLevel: 'kyu',
+    categoryKey: text(achievement.eventCategory) || text(achievement.category) || undefined,
+    eventLevel: text(achievement.sourceEventLevel) || text(achievement.tournamentLevel) || undefined,
+    eventDifficultyBand: text(achievement.sourceEventDifficultyBand) || undefined,
     nominationId: stableId(achievement, `recognition_${index}`),
   }
 }
@@ -234,10 +360,60 @@ function developmentRecordFrom(
     kind: 'development',
     date: text(achievement.date),
     developmentKind: kind,
-    verified: true,
+    // Completion is verified only when the record says so. Achievement rows
+    // that are reachable here are already publicly countable, so a visible
+    // (published) camp or seminar record is verified history; an explicitly
+    // unverified one is not.
+    verified: achievement.verified === false
+      ? false
+      : text(achievement.sourcePublicationState) === 'unpublished'
+        ? false
+        : true,
     eventId: text(achievement.sourceEventId) || undefined,
     eventKey: text(achievement.sourceEventSlug) || undefined,
   }
+}
+
+/**
+ * Authoritative verified qualification floor for one athlete.
+ *
+ * Where detailed examination history already covers the belt, the floor is not
+ * needed (and would never add credit, because qualification scoring credits
+ * only increments above the already-verified qualification). Where the history
+ * is incomplete, the athlete's staff-verified current belt is the only real
+ * evidence and it must be used — identically by the preview and the durable
+ * projection — rather than silently scoring zero.
+ */
+function qualificationBaselineRecord(
+  athlete: AthleteSource,
+  records: LifetimeRecord[]
+): QualificationRecord[] {
+  const baseline = athlete.qualificationBaseline
+  if (!baseline) return []
+
+  const belt = text(baseline.belt) || text(athlete.currentBelt)
+  const resolvedBelt = normaliseBelt(belt) ?? normaliseDan(belt)
+  if (!resolvedBelt) return []
+
+  const verifiedOn = text(baseline.verifiedOn)
+  if (!/^\d{4}-\d{2}-\d{2}/.test(verifiedOn)) return []
+
+  const alreadyCovered = records.some((record) => {
+    if (record.kind !== 'qualification') return false
+    if (!record.verified) return false
+    const order = beltOrder(record.belt)
+    return order >= 0 && order >= beltOrder(resolvedBelt)
+  })
+  if (alreadyCovered) return []
+
+  return [{
+    id: 'qualification-baseline',
+    kind: 'qualification',
+    date: verifiedOn.slice(0, 10),
+    belt: resolvedBelt,
+    verified: true,
+    source: baseline.source ?? 'baseline',
+  }]
 }
 
 /**
@@ -250,20 +426,24 @@ export function legacyAchievementsToV3Records(achievements: LegacyAchievement[])
   ;(achievements || []).forEach((achievement, index) => {
     if (!isPubliclyCountable(achievement)) return
 
-    // Achievements map by their type prefix. `type` is read here so the
-    // classification below stays readable.
+    // Achievements map by their explicit type. There is deliberately no
+    // catch-all competition branch: enrollment, payments, rewards, fun
+    // activities and unknown legacy types score nothing.
     const type = text(achievement.type).toLowerCase()
     const isExamAchievement = type === 'belt-grading' || type === 'belt-pass' || type.includes('grading')
-    const isRecognition = type === 'special-award'
+    const isRecognition = type === 'special-award' || type === 'outstanding-performance'
     const isDevelopment = type.startsWith('camp') || type.startsWith('seminar')
-    const isCompetition = type.startsWith('tournament') || (!isExamAchievement && !isRecognition && !isDevelopment)
+    const isCompetition = type.startsWith('tournament-') || type === 'tournament'
 
     if (isExamAchievement) {
-      if (text(achievement.result).toLowerCase() === 'fail') {
-        records.push(examinationRecordFrom(achievement, index))
-      } else {
-        records.push(examinationRecordFrom(achievement, index))
-        records.push(qualificationRecordFrom(achievement, index))
+      const examination = examinationRecordFrom(achievement, index)
+      records.push(examination)
+      // A qualification increment requires a confirmed pass and a recognised
+      // awarded belt. Provisional, withheld, absent, failed and unknown
+      // outcomes remain history only.
+      if (examination.outcome === 'pass') {
+        const qualification = qualificationRecordFrom(achievement, index)
+        if (qualification) records.push(qualification)
       }
       return
     }
@@ -302,6 +482,7 @@ export interface V3ShadowResult {
   legacyAchievementPoints: number
   summary: LifetimeScoreSummary
   reviewRequired: boolean
+  reviewReasons: string[]
 }
 
 /**
@@ -313,44 +494,89 @@ export interface V3ShadowResult {
 function approvedRecognitionRecords(
   recognitions: ApprovedRecognition[],
   athleteSkfId: string
-): RecognitionRecord[] {
+): { records: RecognitionRecord[]; reviewReasons: string[] } {
   const normalised = athleteSkfId.trim().toUpperCase()
-  return recognitions
-    .filter((nomination) => String(nomination.skfId || '').trim().toUpperCase() === normalised)
-    .map((nomination) => {
-      // The recognition date comes from the authoritative nomination record.
-      // It is never fabricated and never derived from another event; a
-      // nomination without a date is removed rather than silently zero-assigned
-      // or dated to a substitute value.
-      const occurredOn = String(nomination.occurredOn || '').trim()
-      if (!occurredOn) return null
+  const records: RecognitionRecord[] = []
+  const reviewReasons: string[] = []
 
-      return {
-        id: `nomination_${nomination.nominationId}`,
-        kind: 'recognition',
-        date: occurredOn,
-        recognitionKind: 'outstanding',
-        context: (nomination.context || 'tournament') as RecognitionRecord['context'],
-        approved: true,
-        eventId: nomination.eventId || undefined,
-        eventKey: nomination.eventId || undefined,
-        categoryKey: nomination.category || 'other',
-        eventLevel: (nomination.eventLevel || 'state') as RecognitionRecord['eventLevel'],
-        eventDifficultyBand: (nomination.eventDifficultyBand || 'moderate') as RecognitionRecord['eventDifficultyBand'],
-        contextExamLevel: (nomination.contextExamLevel || 'kyu') as RecognitionRecord['contextExamLevel'],
-        nominationId: nomination.nominationId,
+  for (const nomination of recognitions) {
+    if (String(nomination.skfId || '').trim().toUpperCase() !== normalised) continue
+
+    const occurredOn = String(nomination.occurredOn || '').trim()
+    const eventId = String(nomination.eventId || '').trim()
+
+    if (!occurredOn) {
+      reviewReasons.push(`recognition ${nomination.nominationId}: no authoritative date`)
+      continue
+    }
+    if (!eventId) {
+      reviewReasons.push(`recognition ${nomination.nominationId}: no event identity`)
+      continue
+    }
+    if (!String(nomination.context || '').trim()) {
+      reviewReasons.push(`recognition ${nomination.nominationId}: no recognition context`)
+      continue
+    }
+
+    // Persisted kind is authoritative. A missing/unknown kind is never silently
+    // promoted to `outstanding`; technical and sportsmanship never earn merit.
+    const kind = normaliseRecognitionKind(nomination.recognitionKind)
+    if (!kind) {
+      reviewReasons.push(`recognition ${nomination.nominationId}: recognition kind is missing`)
+      continue
+    }
+
+    if (nomination.context === 'examination') {
+      const level = String(nomination.contextExamLevel || '').trim().toLowerCase()
+      if (level !== 'kyu' && level !== 'dan-1' && level !== 'black') {
+        reviewReasons.push(`recognition ${nomination.nominationId}: examination level is missing`)
+        continue
       }
+    } else if (nomination.context === 'tournament') {
+      if (!String(nomination.eventLevel || '').trim()) {
+        reviewReasons.push(`recognition ${nomination.nominationId}: event level is missing`)
+        continue
+      }
+      if (!String(nomination.eventDifficultyBand || '').trim()) {
+        reviewReasons.push(`recognition ${nomination.nominationId}: event difficulty is missing`)
+        continue
+      }
+    } else {
+      reviewReasons.push(`recognition ${nomination.nominationId}: unsupported recognition context`)
+      continue
+    }
+
+    records.push({
+      id: `nomination_${nomination.nominationId}`,
+      kind: 'recognition',
+      date: occurredOn,
+      // The persisted kind is carried through unchanged.
+      recognitionKind: kind,
+      context: nomination.context as RecognitionRecord['context'],
+      approved: true,
+      eventId,
+      eventKey: eventId,
+      categoryKey: nomination.category || 'other',
+      eventLevel: nomination.eventLevel as RecognitionRecord['eventLevel'],
+      eventDifficultyBand: nomination.eventDifficultyBand as RecognitionRecord['eventDifficultyBand'],
+      contextExamLevel: nomination.contextExamLevel as RecognitionRecord['contextExamLevel'],
+      nominationId: nomination.nominationId,
+      approvedByStaffId: nomination.approvedByStaffId ?? null,
+      sourceRevision: nomination.approvedAt ?? null,
     })
-    .filter((record) => record !== null) as RecognitionRecord[]
+  }
+
+  return { records, reviewReasons }
 }
 
 export function buildV3ShadowForAthlete(athlete: AthleteSource): V3ShadowResult {
   const records = legacyAchievementsToV3Records(athlete.achievements ?? [])
-  const approvedRecords = approvedRecognitionRecords(
+  const baseline = qualificationBaselineRecord(athlete, records)
+  const approved = approvedRecognitionRecords(
     athlete.approvedRecognitions ?? [],
     text(athlete.skfId) || text(athlete.athleteId)
   )
-  const allRecords = [...records, ...approvedRecords]
+  const allRecords = [...records, ...baseline, ...approved.records]
   const belt = text(athlete.currentBelt) || 'white'
   const summary = lifetimeV3Score(allRecords, {
     identity: {
@@ -366,8 +592,17 @@ export function buildV3ShadowForAthlete(athlete: AthleteSource): V3ShadowResult 
     return sum + (numberOrNull(achievement.pointsAwarded) ?? 0)
   }, 0)
 
+  const reviewReasons = [...approved.reviewReasons]
+  // A current-belt label outside the canonical structure is not silently
+  // treated as white or as some nearby grade. It is retained for display but
+  // forces review so an unsupported qualification can never become a floor.
+  const currentBeltOrder = beltOrder(belt)
+  if (currentBeltOrder < 0) {
+    reviewReasons.push(`current belt "${belt}" is not a recognised qualification label`)
+  }
   const reviewRequired =
-    summary.unresolvedCodes.length > 0
+    reviewReasons.length > 0
+    || summary.unresolvedCodes.length > 0
     || summary.unresolvedDan.length > 0
     || summary.unresolvedExamLevels.length > 0
 
@@ -379,10 +614,11 @@ export function buildV3ShadowForAthlete(athlete: AthleteSource): V3ShadowResult 
     athleteName: text(athlete.athleteName) || [text(athlete.firstName), text(athlete.lastName)].filter(Boolean).join(' '),
     branchName: text(athlete.branchName),
     currentBelt: belt,
-    currentBeltOrder: beltOrder(belt),
+    currentBeltOrder,
     legacyAchievementPoints: Math.round(legacyPoints * 100) / 100,
     summary,
     reviewRequired,
+    reviewReasons,
   }
 }
 
@@ -405,6 +641,7 @@ export interface V3ShadowRow {
   }
   unresolvedCodes: string[]
   reviewRequired: boolean
+  reviewReasons: string[]
   earliestScoredDate: string | null
 }
 
@@ -443,6 +680,7 @@ export function buildV3ShadowRows(athletes: AthleteSource[]): V3ShadowRow[] {
     },
     unresolvedCodes: shadow.summary.unresolvedCodes,
     reviewRequired: shadow.reviewRequired,
+    reviewReasons: shadow.reviewReasons,
     earliestScoredDate: shadow.summary.earliestScoredDate,
   }))
 }

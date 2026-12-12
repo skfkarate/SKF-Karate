@@ -865,6 +865,191 @@ export async function updateAthleteLive(id: string, input: AthleteInput) {
   return mapAthleteRowToRecord(data)
 }
 
+/**
+ * Column-scoped profile mutation.
+ *
+ * Ordinary profile edits must never be written through the full-record
+ * reconstruction in `updateAthleteLive`: a stale snapshot would overwrite a
+ * concurrent tournament publication, qualification update or reward change.
+ *
+ * Only the columns explicitly supplied are written. `expected` carries the
+ * values the editor loaded, and each supplied column is guarded with a
+ * compare-and-swap predicate so two administrators cannot silently overwrite
+ * one another's correction to the same field. Unrelated fields are never
+ * guarded, so a sporting publication does not invalidate an ordinary edit.
+ */
+export type AthleteProfileColumnPatch = {
+  first_name?: string | null
+  last_name?: string | null
+  parent_name?: string | null
+  phone?: string | null
+  email?: string | null
+  date_of_birth?: string | null
+  gender?: string | null
+}
+
+export async function updateAthleteProfileFieldsLive(
+  id: string,
+  patch: AthleteProfileColumnPatch,
+  expected: AthleteProfileColumnPatch = {},
+) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  for (const [column, value] of Object.entries(patch)) {
+    row[column] = value === undefined ? null : value
+  }
+
+  let query = supabaseAdmin.from('athletes').update(row).eq('id', id)
+  for (const [column, value] of Object.entries(expected)) {
+    if (value === undefined) continue
+    query = value === null ? query.is(column, null) : query.eq(column, value)
+  }
+
+  const { data, error } = await query.select('*').maybeSingle()
+
+  if (error) {
+    handleAthleteWriteError(error)
+  }
+
+  if (!data) {
+    const current = await getAthleteByIdLive(id)
+    if (!current) return null
+    throw new ApiError(
+      409,
+      'This student profile changed since it was opened. Reload the record and try again.',
+    )
+  }
+
+  return mapAthleteRowToRecord(data)
+}
+
+export type AthleteProfileAudit = {
+  actorId: string
+  actorName: string
+  actorRole: string
+  skfId: string
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+  fields: string[]
+}
+
+function isMissingFunctionError(error: unknown) {
+  const maybe = error as { code?: string; message?: string; details?: string }
+  const message = `${maybe?.message || ''} ${maybe?.details || ''}`.toLowerCase()
+  return (
+    maybe?.code === '42883' ||
+    maybe?.code === 'PGRST202' ||
+    message.includes('could not find the function') ||
+    message.includes('function public.update_student_profile_with_audit')
+  )
+}
+
+/**
+ * Atomic profile mutation + audit.
+ *
+ * Migration 070 performs the guarded athlete update and the audit insert in a
+ * single database transaction. If either half fails, neither is committed, so
+ * a successful save can never exist without its audit record. If the migration
+ * has not been applied the write fails closed instead of silently downgrading
+ * to a best-effort audit.
+ */
+export async function updateAthleteProfileWithAuditLive(
+  id: string,
+  patch: AthleteProfileColumnPatch,
+  expected: AthleteProfileColumnPatch,
+  audit: AthleteProfileAudit,
+  expectedBranchName?: string | null,
+) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('update_student_profile_with_audit', {
+    p_athlete_id: id,
+    p_patch: patch,
+    p_expected: expected,
+    p_expected_branch: expectedBranchName ?? null,
+    p_actor_id: audit.actorId,
+    p_actor_name: audit.actorName,
+    p_actor_role: audit.actorRole,
+    p_skf_id: audit.skfId,
+    p_before: audit.before,
+    p_after: audit.after,
+    p_metadata: { fields: audit.fields },
+  })
+
+  if (error) {
+    if (isMissingFunctionError(error)) {
+      throw new ApiError(
+        503,
+        'Atomic student-profile auditing is not installed. Apply migration 070 before editing profiles.',
+      )
+    }
+    handleAthleteWriteError(error)
+  }
+
+  if (!data) {
+    const current = await getAthleteByIdLive(id)
+    if (!current) return null
+    throw new ApiError(
+      409,
+      'This student profile changed since it was opened. Reload the record and try again.',
+    )
+  }
+
+  return mapAthleteRowToRecord(data as AthleteDatabaseRow)
+}
+
+/**
+ * Column-scoped sporting mutation used by event publication and visibility
+ * flips. It writes only `achievements` and `current_belt`, so a concurrent
+ * name, contact or photograph correction is preserved.
+ */
+export async function updateAthleteSportingFieldsLive(
+  id: string,
+  patch: { achievements?: AthleteAchievement[]; currentBelt?: string },
+) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() }
+  if (patch.achievements !== undefined) row.achievements = patch.achievements
+  if (patch.currentBelt !== undefined) row.current_belt = patch.currentBelt
+
+  const { data, error } = await supabaseAdmin
+    .from('athletes')
+    .update(row)
+    .eq('id', id)
+    .select('*')
+    .maybeSingle()
+
+  if (error) handleAthleteWriteError(error)
+  if (!data) return null
+  return mapAthleteRowToRecord(data)
+}
+
+/** Column-scoped photograph mutation; contacts and sporting history are untouched. */
+export async function updateAthletePhotoFieldLive(id: string, photoUrl: string) {
+  if (!isSupabaseReady()) {
+    throw new ApiError(503, 'Athlete database is not available.')
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('athletes')
+    .update({ photo_url: photoUrl || null, updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .select('*')
+    .maybeSingle()
+
+  if (error) handleAthleteWriteError(error)
+  if (!data) return null
+  return mapAthleteRowToRecord(data)
+}
+
 export async function upsertAthleteMirror(input: AthleteInput) {
   const normalizedSkfId = normaliseSkfId(input.skfId || '')
   if (!normalizedSkfId) {

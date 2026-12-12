@@ -54,17 +54,26 @@ export type CompetitionPlacement =
   | 'first-round'
   | 'participation'
 export type ExamLevel = 'kyu' | 'dan-1' | 'dan-2' | 'dan-3' | 'dan-4' | 'dan-5' | 'unknown'
-export type ExamOutcome = 'pass' | 'fail' | 'provisional' | 'absent' | 'withheld'
+export type ExamOutcome = 'pass' | 'fail' | 'provisional' | 'absent' | 'withheld' | 'unknown'
 export type ExamAssessment = 'ordinary' | 'merit' | 'distinction'
 export type RecognitionKind = 'outstanding' | 'technical' | 'sportsmanship'
 export type RecognitionContext = 'tournament' | 'examination' | 'other'
 export type UnresolvedCode =
   | 'unresolved_dan_level'
   | 'unknown_difficulty'
+  | 'unresolved_event_classification'
+  | 'unknown_competition_performance'
+  | 'missing_competition_identity'
   | 'legacy_missing_wins'
   | 'unapproved_recognition'
   | 'unsupported_assessment'
+  | 'unsupported_exam_outcome'
+  | 'missing_recognition_evidence'
+  | 'missing_authoritative_date'
   | 'uncontested_without_judged_performance'
+  | 'unverified_development'
+  | 'missing_development_identity'
+  | 'unverified_qualification_baseline'
   | 'no_debit_evidence'
 
 export interface BaseRecord {
@@ -77,7 +86,8 @@ export interface QualificationRecord extends BaseRecord {
   kind: 'qualification'
   belt: BeltColour | DanLevel | string
   verified: boolean
-  source: 'exam' | 'recognition' | 'legacy' | 'unknown'
+  /** `baseline` = the athlete's staff-verified current qualification. */
+  source: 'exam' | 'recognition' | 'legacy' | 'baseline' | 'unknown'
   /** Set when the record could not be verified. Retained as history, not score. */
   revoked?: boolean
   revokeReason?: string
@@ -92,6 +102,10 @@ export interface CompetitionRecord extends BaseRecord {
   eventKey?: string
   categoryKey?: string
   format?: 'kata' | 'kumite' | 'mixed'
+  /** Actual registered participant identity, when the source carries one. */
+  participantId?: string
+  /** Stable identity of the individual result within an event/category. */
+  resultIdentity?: string
   /** Only verified bout wins may be supplied. */
   verifiedWins?: number | null
   /** Walkovers / byes are not genuine wins. */
@@ -107,6 +121,12 @@ export interface CompetitionRecord extends BaseRecord {
   contested?: boolean
   /** Only true when a qualifying judged performance actually exists. */
   judgedPerformance?: boolean
+  /**
+   * True when the source result is an authoritative record of participation /
+   * performance. Legacy medal labels alone must set this to false: an unknown
+   * performance is retained for review, never silently scored.
+   */
+  performanceVerified?: boolean
 }
 
 export interface ExaminationRecord extends BaseRecord {
@@ -138,6 +158,10 @@ export interface RecognitionRecord extends BaseRecord {
   eventDifficultyBand?: DifficultyBand | string
   contextExamLevel?: ExamLevel | string
   nominationId?: string
+  /** Staff member who authorized the recognition, when it is approved. */
+  approvedByStaffId?: string | null
+  /** Persisted approval revision, recorded with the resulting contribution. */
+  sourceRevision?: string | null
 }
 
 export interface DevelopmentRecord extends BaseRecord {
@@ -154,6 +178,34 @@ export type LifetimeRecord =
   | ExaminationRecord
   | RecognitionRecord
   | DevelopmentRecord
+
+export type ContributionType =
+  | 'qualification'
+  | 'competition'
+  | 'examination'
+  | 'recognition'
+  | 'development'
+
+/**
+ * One independently-addressable piece of sporting credit.
+ *
+ * The preview and the durable ledger projection consume exactly these rows, so
+ * a displayed award and a persisted award can never disagree. `stableSourceId`
+ * identifies the real-world fact (not the policy version, not a timestamp).
+ */
+export interface V3Contribution {
+  stableSourceId: string
+  categoryKey: string
+  contributionType: ContributionType
+  points: number
+  occurredOn: string
+  sourceEventId?: string | null
+  sourceRecordId?: string | null
+  /** Approval reference for recognition credit; null for non-approval facts. */
+  approvalReference?: string | null
+  /** Revision of the authoritative source fact at the time it was scored. */
+  sourceRevision?: string | null
+}
 
 export interface V3Parameters {
   policyVersion: string
@@ -173,7 +225,11 @@ export interface V3Parameters {
     maxScoredWins: number
     additionalCategoryFactor: number
     teamEventFactor: number
-    /** Candidate: uncontested without qualifying judged performance. */
+    /**
+     * Credit multiplier for an uncontested category with no qualifying judged
+     * performance. Zero by default: a walkover medal is not contested sporting
+     * performance. Configurable only for explicit sensitivity testing.
+     */
     uncontestedWithoutJudgedPerformanceFactor: number
     legacyIncompleteWinsPolicy: 'placement_only'
     roundTo: number
@@ -244,7 +300,7 @@ export const RANKING_V3_PARAMETERS: V3Parameters = {
     maxScoredWins: 5,
     additionalCategoryFactor: 0.5,
     teamEventFactor: 0.5,
-    uncontestedWithoutJudgedPerformanceFactor: 0.25,
+    uncontestedWithoutJudgedPerformanceFactor: 0,
     legacyIncompleteWinsPolicy: 'placement_only',
     roundTo: 2,
   },
@@ -486,6 +542,18 @@ export function normaliseOfficialLevel(value: unknown): OfficialLevel {
   return LEVEL_ALIASES[key] ?? 'club'
 }
 
+export type OfficialLevelResolution = {
+  level: OfficialLevel
+  unresolved: boolean
+}
+
+/** Never silently treat a missing official level as `club`. */
+export function resolveOfficialLevel(value: unknown): OfficialLevelResolution {
+  const key = String(value ?? '').trim().toLowerCase()
+  const level = LEVEL_ALIASES[key]
+  return level ? { level, unresolved: false } : { level: 'club', unresolved: true }
+}
+
 export type DifficultyResolution = {
   band: DifficultyBand
   unresolved: boolean
@@ -535,7 +603,9 @@ export function normaliseExamOutcome(value: unknown): ExamOutcome {
   if (key === 'provisional' || key === 'pending') return 'provisional'
   if (key === 'absent') return 'absent'
   if (key === 'withheld') return 'withheld'
-  return 'fail'
+  if (key === 'fail' || key === 'failed' || key === 'not-qualified') return 'fail'
+  // An unsupported or missing outcome is never silently converted into a pass.
+  return 'unknown'
 }
 
 export function normaliseAssessment(value: unknown): ExamAssessment | null {
@@ -633,6 +703,7 @@ export interface QualificationOutcome {
   }>
   unresolvedDan: DanLevel[]
   rejectedRecordIds: string[]
+  contributions: V3Contribution[]
   reason: string[]
 }
 
@@ -726,6 +797,14 @@ export function qualificationScore(
     milestones,
     unresolvedDan: [...unresolvedDan].sort(),
     rejectedRecordIds,
+    contributions: milestones.map((milestone) => ({
+      stableSourceId: `qualification:${milestone.recordId}`,
+      categoryKey: 'qualification',
+      contributionType: 'qualification',
+      points: milestone.delta,
+      occurredOn: milestone.date,
+      sourceRecordId: milestone.recordId,
+    })),
     reason,
   }
 }
@@ -739,7 +818,28 @@ export interface CompetitionOutcome {
   countedRecordIds: string[]
   excludedRecordIds: string[]
   flags: UnresolvedCode[]
+  contributions: V3Contribution[]
   reason: string[]
+}
+
+/**
+ * Durable sporting identity for one competition result.
+ *
+ * It describes the real result — event, registered participant, category,
+ * individual/team participation and the specific result — not the mutable
+ * achievement UUID. When the source has no event/participant identity the
+ * record id is the only remaining discriminator and the adapter flags the
+ * result for reconciliation.
+ */
+export function competitionSourceIdentity(record: CompetitionRecord): string {
+  const event = stableKey(record.eventId || record.eventKey || record.id)
+  const participant = stableKey(record.participantId || 'athlete')
+  const category = stableKey(record.categoryKey || record.format || 'category')
+  const participation = record.teamEvent ? 'team' : 'individual'
+  const result = stableKey(
+    record.resultIdentity || normalisePlacement(record.placement) || record.id
+  )
+  return `competition:${event}:${participant}:${category}:${participation}:${result}`
 }
 
 export function competitionScore(
@@ -750,9 +850,11 @@ export function competitionScore(
   const countedRecordIds: string[] = []
   const excludedRecordIds: string[] = []
   const flags = new Set<UnresolvedCode>()
+  const contributions: V3Contribution[] = []
   const reason: string[] = []
 
-  const groups = new Map<string, { scores: number[]; primary: number; recordIds: string[] }>()
+  type CompetitionGroupEntry = { record: CompetitionRecord; score: number }
+  const groups = new Map<string, { entries: CompetitionGroupEntry[]; primary: number }>()
   let total = 0
 
   for (const record of records) {
@@ -763,13 +865,81 @@ export function competitionScore(
     }
 
     const placement = normalisePlacement(record.placement)
-    const level = normaliseOfficialLevel(record.level)
+    const levelResolution = resolveOfficialLevel(record.level)
+    const level = levelResolution.level
     const difficulty = resolveDifficultyBand(record.difficultyBand)
     if (difficulty.unresolved) flags.add('unknown_difficulty')
+
+    // An unsupported official classification must block durable scoring. A
+    // missing level is not a club event and a missing band is not moderate.
+    if (levelResolution.unresolved) {
+      flags.add('unresolved_event_classification')
+      excludedRecordIds.push(record.id)
+      reason.push(`competition ${record.id}: official event level is unknown — review required`)
+      continue
+    }
+    if (difficulty.unresolved) {
+      excludedRecordIds.push(record.id)
+      reason.push(`competition ${record.id}: difficulty band is unknown — review required`)
+      continue
+    }
+
+    if (
+      record.performanceVerified === false
+      && !record.eventId
+      && !record.eventKey
+      && !record.participantId
+      && !record.resultIdentity
+    ) {
+      flags.add('missing_competition_identity')
+      excludedRecordIds.push(record.id)
+      reason.push(`competition ${record.id}: no authoritative event/participant identity — reconciliation required`)
+      continue
+    }
 
     const bouts = nonNegativeInt(record.bouts)
     let verifiedWins = nonNegativeInt(record.verifiedWins) ?? 0
     if (bouts !== null) verifiedWins = Math.min(verifiedWins, bouts)
+
+    // Distinguish three states explicitly:
+    //   confirmed performance  -> judged flag true, real bouts/wins, or an
+    //                             authoritative result marked verified;
+    //   confirmed no performance -> explicit uncontested / false judged flag /
+    //                             a recorded zero-bout no-performance;
+    //   unknown                -> a historical medal label with no evidence.
+    const explicitJudged = typeof record.judgedPerformance === 'boolean'
+      ? record.judgedPerformance
+      : null
+    const confirmedNoPerformance =
+      (record.uncontested === true && explicitJudged !== true)
+      || explicitJudged === false
+      || (bouts === 0 && explicitJudged !== true)
+
+    if (confirmedNoPerformance) {
+      flags.add('uncontested_without_judged_performance')
+      excludedRecordIds.push(record.id)
+      reason.push(`competition ${record.id}: no qualifying judged / contested performance — scores zero`)
+      continue
+    }
+
+    // A caller that supplies a policy-shaped record has already verified the
+    // sporting fact. The legacy adapter explicitly marks unverified historical
+    // medals with `performanceVerified: false`, which must be reviewed rather
+    // than credited from the medal label alone.
+    const confirmedPerformance =
+      explicitJudged === true
+      || record.contested === true
+      || (bouts !== null && bouts > 0)
+      || (record.verifiedWins !== null && record.verifiedWins !== undefined && Number(record.verifiedWins) > 0)
+      || record.performanceVerified === true
+      || record.performanceVerified === undefined
+
+    if (!confirmedPerformance) {
+      flags.add('unknown_competition_performance')
+      excludedRecordIds.push(record.id)
+      reason.push(`competition ${record.id}: performance evidence is unknown — review required`)
+      continue
+    }
 
     // Walkovers and byes are removed before anything is scored so a bye cannot
     // purchase a win bonus.
@@ -784,21 +954,25 @@ export function competitionScore(
       )
     }
 
-    let placementPoints = base * params.competition.levelFactor[level] * params.competition.difficultyFactor[difficulty.band]
-
-    if (record.uncontested && record.judgedPerformance === false) {
-      flags.add('uncontested_without_judged_performance')
-      placementPoints *= params.competition.uncontestedWithoutJudgedPerformanceFactor
-      reason.push(
-        `competition ${record.id}: uncontested category without qualifying judged performance — placement credibility reduced`
-      )
-    }
-
     const scoredWins = Math.min(genuineWins, params.competition.maxScoredWins)
     const winWeights = params.competition.winBonus.slice(0, scoredWins)
     const winBonus = winWeights.reduce((sum, weight) => sum + weight, 0)
 
-    const raw = placementPoints + winBonus
+    // Placement and genuine wins are the contested performance. Level and
+    // difficulty then scale the whole performance, exactly once.
+    let raw =
+      (base + winBonus) *
+      params.competition.levelFactor[level] *
+      params.competition.difficultyFactor[difficulty.band]
+
+    if (record.uncontested && record.judgedPerformance === false) {
+      flags.add('uncontested_without_judged_performance')
+      raw *= params.competition.uncontestedWithoutJudgedPerformanceFactor
+      reason.push(
+        `competition ${record.id}: uncontested category without qualifying judged performance — scores zero`
+      )
+    }
+
     const teamAdjusted = record.teamEvent ? raw * params.competition.teamEventFactor : raw
     const score = round2(teamAdjusted, params.competition.roundTo)
 
@@ -808,25 +982,52 @@ export function competitionScore(
     const groupKey = stableKey(
       record.eventId ?? record.eventKey ?? `date:${record.date}`
     )
-    const group = groups.get(groupKey) ?? { scores: [], primary: 0, recordIds: [] }
-    group.scores.push(score)
+    const group = groups.get(groupKey) ?? { entries: [], primary: 0 }
+    group.entries.push({ record, score })
     group.primary = Math.max(group.primary, score)
-    group.recordIds.push(record.id)
     groups.set(groupKey, group)
-
-    if (score > 0) countedRecordIds.push(record.id)
-    else excludedRecordIds.push(record.id)
   }
 
   for (const group of groups.values()) {
     const capped = Math.min(
-      group.scores.reduce((sum, score) => sum + score, 0),
+      group.entries.reduce((sum, entry) => sum + entry.score, 0),
       // Primary category keeps full credit; an additional category is
       // diminishing rather than full, so a later publication can never remove
       // credit already earned by the primary category.
       group.primary * (1 + params.competition.additionalCategoryFactor),
-      group.primary * group.scores.length
+      group.primary * group.entries.length
     )
+
+    // Allocate the capped credit to individual records. The primary (best)
+    // category keeps its full score; additional categories consume the
+    // remaining capped budget in deterministic order. Every persisted
+    // contribution therefore equals the previewed contribution.
+    const ordered = [...group.entries].sort((a, b) =>
+      b.score - a.score || a.record.id.localeCompare(b.record.id)
+    )
+    let remaining = round2(capped, params.competition.roundTo)
+    for (const entry of ordered) {
+      const allocation = round2(
+        Math.min(entry.score, Math.max(0, remaining)),
+        params.competition.roundTo
+      )
+      if (allocation > 0) {
+        contributions.push({
+          stableSourceId: competitionSourceIdentity(entry.record),
+          categoryKey: entry.record.categoryKey || entry.record.format || 'competition',
+          contributionType: 'competition',
+          points: allocation,
+          occurredOn: entry.record.date,
+          sourceEventId: entry.record.eventId ?? null,
+          sourceRecordId: entry.record.id,
+        })
+        countedRecordIds.push(entry.record.id)
+        remaining = round2(remaining - allocation, params.competition.roundTo)
+      } else {
+        excludedRecordIds.push(entry.record.id)
+      }
+    }
+
     total += capped
   }
 
@@ -835,6 +1036,7 @@ export function competitionScore(
     countedRecordIds,
     excludedRecordIds,
     flags: [...flags],
+    contributions,
     reason,
   }
 }
@@ -850,7 +1052,23 @@ export interface ExaminationOutcome {
   unresolvedExamLevels: ExamLevel[]
   repeatedAttempts: string[]
   flags: UnresolvedCode[]
+  contributions: V3Contribution[]
   reason: string[]
+}
+
+/**
+ * Durable sporting identity of an examination.
+ *
+ * It is the qualification (belt) examined, at the event that examined it — not
+ * the attempt row id, so a corrected or later-reported result for the same
+ * qualification updates that one sporting fact instead of duplicating it.
+ */
+export function examinationSourceIdentity(record: ExaminationRecord): string {
+  const qualification = stableKey(
+    record.beltLevel ?? record.qualificationAwarded ?? record.examLevel
+  )
+  const event = stableKey(record.eventId ?? record.eventKey ?? 'no-event')
+  return `examination:${event}:${qualification}`
 }
 
 export function examinationScore(
@@ -871,9 +1089,12 @@ export function examinationScore(
 
   for (const record of sorted) {
     const outcome = normaliseExamOutcome(record.outcome)
-    if (outcome !== 'pass' && outcome !== 'provisional') {
+    // Provisional/withheld/absent/failed attempts are permanent history, but
+    // only a genuinely confirmed pass earns examination or qualification merit.
+    if (outcome !== 'pass') {
+      if (outcome === 'unknown') flags.add('unsupported_exam_outcome')
       excludedRecordIds.push(record.id)
-      reason.push(`examination ${record.id}: outcome ${outcome} scores zero`)
+      reason.push(`examination ${record.id}: outcome ${outcome} scores zero until confirmed`)
       continue
     }
 
@@ -906,10 +1127,11 @@ export function examinationScore(
     }
 
     const table = level === 'kyu' ? params.examination.kyu : params.examination.dan
-    let points = table[assessment]
-    // A provisional outcome is retained for history but does not pay full merit
-    // until it is confirmed.
-    if (outcome === 'provisional') points = points * 0.5
+    // Only a genuinely confirmed pass pays examination merit. A provisional,
+    // withheld or absent attempt is permanent history and scores zero: a
+    // half-merit fallback would invent sporting achievement that was never
+    // authorized.
+    const points = table[assessment]
 
     // One award per qualification. A repeat attempt of the SAME belt can never
     // add a second examination award. Where the attempted belt was not recorded
@@ -948,6 +1170,19 @@ export function examinationScore(
     unresolvedExamLevels: [...unresolved],
     repeatedAttempts,
     flags: [...flags],
+    contributions: qualifying.map((record) => ({
+      // The durable identity is the QUALIFICATION that was examined (and the
+      // event that examined it), never the attempt row. A later confirmation
+      // that replaces a provisional/ordinary result therefore corrects the
+      // same sporting fact instead of adding a second examination award.
+      stableSourceId: examinationSourceIdentity(record),
+      categoryKey: 'examination',
+      contributionType: 'examination',
+      points: record.points,
+      occurredOn: record.date,
+      sourceEventId: record.eventId ?? null,
+      sourceRecordId: record.id,
+    })),
     reason,
   }
 }
@@ -961,6 +1196,7 @@ export interface RecognitionOutcome {
   countedRecordIds: string[]
   excludedRecordIds: string[]
   flags: UnresolvedCode[]
+  contributions: V3Contribution[]
   reason: string[]
 }
 
@@ -972,8 +1208,9 @@ export function recognitionScore(
   const countedRecordIds: string[] = []
   const excludedRecordIds: string[] = []
   const flags = new Set<UnresolvedCode>()
+  const contributions: V3Contribution[] = []
   const reason: string[] = []
-  const groups = new Map<string, { points: number; recordId: string }>()
+  const groups = new Map<string, { points: number; record: RecognitionRecord }>()
 
   for (const record of records) {
     const kind = normaliseRecognitionKind(record.recognitionKind)
@@ -996,25 +1233,53 @@ export function recognitionScore(
       continue
     }
 
+    if (!String(record.date ?? '').trim()) {
+      flags.add('missing_authoritative_date')
+      excludedRecordIds.push(record.id)
+      reason.push(`recognition ${record.id}: no authoritative date`)
+      continue
+    }
+
+    // Without an event identity, two separate performances cannot be told
+    // apart. The date alone is not an event identity: never invent one.
+    const eventIdentity = String(record.eventId ?? record.eventKey ?? '').trim()
+    if (!eventIdentity) {
+      flags.add('missing_recognition_evidence')
+      excludedRecordIds.push(record.id)
+      reason.push(`recognition ${record.id}: no event identity — review required`)
+      continue
+    }
+
     let points: number
     if (record.context === 'examination') {
       const level = normaliseExamLevel(record.contextExamLevel)
+      if (level !== 'kyu' && level !== 'dan-1') {
+        flags.add('missing_recognition_evidence')
+        excludedRecordIds.push(record.id)
+        reason.push(`recognition ${record.id}: examination level is unknown — review required`)
+        continue
+      }
       points = level === 'kyu' ? params.outstandingMerit.examination.kyu : params.outstandingMerit.examination.dan
     } else {
-      const level = normaliseOfficialLevel(record.eventLevel)
+      const level = resolveOfficialLevel(record.eventLevel)
       const difficulty = resolveDifficultyBand(record.eventDifficultyBand)
+      if (level.unresolved || difficulty.unresolved) {
+        flags.add('missing_recognition_evidence')
+        excludedRecordIds.push(record.id)
+        reason.push(`recognition ${record.id}: event level or difficulty is missing — review required`)
+        continue
+      }
       const goldReference =
-        300 * params.competition.levelFactor[level] * params.competition.difficultyFactor[difficulty.band]
+        300 * params.competition.levelFactor[level.level] * params.competition.difficultyFactor[difficulty.band]
       points = Math.min(params.outstandingMerit.tournamentOutstandingCap, params.outstandingMerit.tournamentOutstandingFactor * goldReference)
     }
 
     // One award per athlete per event per category family. A second equivalent
     // label for the same performance cannot generate duplicate credibility.
-    // Keyed by event + category so a second equivalent label for the same
-    // performance cannot create a second award. Without an event identity the
-    // date is the strongest available identity.
+    // The event identity and category are required; a date is never used as a
+    // substitute event identity.
     const groupKey = stableKey(
-      record.eventId ?? record.eventKey ?? `date:${record.date}`,
+      eventIdentity,
       record.categoryKey ?? 'default',
       'outstanding'
     )
@@ -1026,8 +1291,22 @@ export function recognitionScore(
         continue
       }
     }
-    groups.set(groupKey, { points, recordId: record.id })
+    groups.set(groupKey, { points, record })
     countedRecordIds.push(record.id)
+  }
+
+  for (const group of groups.values()) {
+    contributions.push({
+      stableSourceId: `recognition:${group.record.nominationId || group.record.id}`,
+      categoryKey: group.record.categoryKey || 'outstanding',
+      contributionType: 'recognition',
+      points: group.points,
+      occurredOn: group.record.date,
+      sourceEventId: group.record.eventId ?? group.record.eventKey ?? null,
+      sourceRecordId: group.record.id,
+      approvalReference: group.record.approvedByStaffId ?? null,
+      sourceRevision: group.record.sourceRevision ?? null,
+    })
   }
 
   const total = [...groups.values()].reduce((sum, group) => sum + group.points, 0)
@@ -1037,6 +1316,7 @@ export function recognitionScore(
     countedRecordIds,
     excludedRecordIds,
     flags: [...flags],
+    contributions,
     reason,
   }
 }
@@ -1050,6 +1330,8 @@ export interface DevelopmentOutcome {
   pointsByYear: Record<string, number>
   countedRecordIds: string[]
   excludedRecordIds: string[]
+  flags: UnresolvedCode[]
+  contributions: V3Contribution[]
   reason: string[]
 }
 
@@ -1060,10 +1342,12 @@ export function developmentScore(
   const params = resolveV3Parameters(overrides)
   const countedRecordIds: string[] = []
   const excludedRecordIds: string[] = []
+  const flags = new Set<UnresolvedCode>()
+  const contributions: V3Contribution[] = []
   const reason: string[] = []
 
   const seenEvents = new Set<string>()
-  const byYear = new Map<string, number>()
+  const byYear = new Map<string, Array<{ record: DevelopmentRecord; points: number }>>()
 
   for (const record of [...records].sort((a, b) => a.date.localeCompare(b.date))) {
     if (record.developmentKind === 'registration' || record.developmentKind === 'payment') {
@@ -1077,6 +1361,10 @@ export function developmentScore(
       continue
     }
     if (!record.verified) {
+      // Development participation is only credited when completion was
+      // verified. An unverified camp or seminar is review-required history,
+      // never default durable credit.
+      flags.add('unverified_development')
       excludedRecordIds.push(record.id)
       reason.push(`development ${record.id}: completion is not verified`)
       continue
@@ -1092,7 +1380,15 @@ export function developmentScore(
       continue
     }
 
-    const eventKey = stableKey(record.eventId ?? record.eventKey ?? record.id)
+    // Without an event identity a re-published attendance cannot be told apart
+    // from a second genuine attendance, so the record is flagged rather than
+    // silently treated as its own event.
+    const hasEventIdentity = Boolean(String(record.eventId ?? record.eventKey ?? '').trim())
+    if (!hasEventIdentity) flags.add('missing_development_identity')
+
+    const eventKey = hasEventIdentity
+      ? stableKey(record.eventId ?? record.eventKey ?? '')
+      : stableKey(record.id)
     if (seenEvents.has(eventKey)) {
       excludedRecordIds.push(record.id)
       reason.push(`development ${record.id}: repeated attendance at the same approved event`)
@@ -1101,15 +1397,36 @@ export function developmentScore(
     seenEvents.add(eventKey)
 
     const year = timezoneYear(record.date)
-    byYear.set(year, (byYear.get(year) ?? 0) + key)
-    countedRecordIds.push(record.id)
+    const entries = byYear.get(year) ?? []
+    entries.push({ record, points: key })
+    byYear.set(year, entries)
   }
 
   const pointsByYear: Record<string, number> = {}
   let total = 0
-  for (const [year, raw] of [...byYear.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const capped = Math.min(raw, params.development.annualCap)
-    pointsByYear[year] = round2(capped)
+  for (const [year, entries] of [...byYear.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    let remaining = params.development.annualCap
+    for (const entry of entries) {
+      const allocation = round2(Math.min(entry.points, Math.max(0, remaining)))
+      if (allocation > 0) {
+        contributions.push({
+          stableSourceId: `development:${entry.record.id}`,
+          categoryKey: 'development',
+          contributionType: 'development',
+          points: allocation,
+          occurredOn: entry.record.date,
+          sourceEventId: entry.record.eventId ?? entry.record.eventKey ?? null,
+          sourceRecordId: entry.record.id,
+        })
+        countedRecordIds.push(entry.record.id)
+        remaining = round2(remaining - allocation)
+      } else {
+        excludedRecordIds.push(entry.record.id)
+        reason.push(`development ${entry.record.id}: annual cap already reached`)
+      }
+    }
+    const capped = round2(params.development.annualCap - remaining)
+    pointsByYear[year] = capped
     total += capped
   }
 
@@ -1118,6 +1435,8 @@ export function developmentScore(
     pointsByYear,
     countedRecordIds,
     excludedRecordIds,
+    flags: [...flags],
+    contributions,
     reason,
   }
 }
@@ -1154,6 +1473,7 @@ export interface LifetimeScoreSummary {
   unresolvedExamLevels: ExamLevel[]
   unresolvedDan: DanLevel[]
   developmentPointsByYear: Record<string, number>
+  contributions: V3Contribution[]
   earliestScoredDate: string | null
   explanation: string[]
 }
@@ -1274,11 +1594,19 @@ export function lifetimeV3Score(
         ...competition.flags,
         ...examination.flags,
         ...recognition.flags,
+        ...development.flags,
       ]),
     ].sort(),
     unresolvedExamLevels: examination.unresolvedExamLevels,
     unresolvedDan: qualification.unresolvedDan,
     developmentPointsByYear: development.pointsByYear,
+    contributions: [
+      ...qualification.contributions,
+      ...competition.contributions,
+      ...examination.contributions,
+      ...recognition.contributions,
+      ...development.contributions,
+    ],
     earliestScoredDate: dates.length > 0 ? [...dates].sort((a, b) => a.localeCompare(b))[0] : null,
     explanation: [
       ...qualification.reason,
