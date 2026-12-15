@@ -62,6 +62,8 @@ const envSchema = z.object({
   FEETRACK_GOOGLE_SHEET_ID: optionalString(z.string().min(1)),
   FEETRACK_MIGRATION_YEAR: optionalString(z.string().regex(/^\d{4}$/)),
   FEETRACK_API_KEY: optionalString(z.string().min(16)),
+  FEETRACK_STAFF_TOKEN_SECRET: optionalString(z.string().min(1)),
+  FEETRACK_TEAM_PUSH_ROLLOUT: z.enum(['disabled', 'enabled']).default('disabled'),
   FEETRACK_WEB_PUSH_PUBLIC_KEY: optionalString(z.string().min(1)),
   FEETRACK_WEB_PUSH_PRIVATE_KEY: optionalString(z.string().min(1)),
   FEETRACK_WEB_PUSH_SUBJECT: optionalString(z.string().min(1)),

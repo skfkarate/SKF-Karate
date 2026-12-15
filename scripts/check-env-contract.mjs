@@ -65,6 +65,7 @@ if (existsSync(envLocalPath)) {
     'SENTRY_PROJECT',
     'SENTRY_ENVIRONMENT',
     'SKF_DATA_DIR',
+    'FEETRACK_TEAM_PUSH_ROLLOUT',
   ])
 
   const genuinelyMissing = missingFromEnv.filter((key) => !skipOptional.has(key))
@@ -96,6 +97,7 @@ const productionRequired = [
   'GOOGLE_SERVICE_ACCOUNT_EMAIL',
   'GOOGLE_PRIVATE_KEY',
   'FEETRACK_API_KEY',
+  'FEETRACK_STAFF_TOKEN_SECRET',
   'SENTRY_DSN',
   'SENTRY_AUTH_TOKEN',
   'SENTRY_ORG',
@@ -113,6 +115,7 @@ const urlKeys = new Set([
 const minimumLengths = new Map([
   ['JWT_SECRET', 32],
   ['FEETRACK_API_KEY', 16],
+  ['FEETRACK_STAFF_TOKEN_SECRET', 32],
 ])
 
 function readEnv(key) {

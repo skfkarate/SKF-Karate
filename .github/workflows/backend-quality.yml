@@ -50,6 +50,7 @@ jobs:
           GOOGLE_PRIVATE_KEY: ci_google_private_key_placeholder
           ADMISSION_PHOTO_DRIVE_FOLDER_ID: ci_admission_photo_drive_folder
           FEETRACK_API_KEY: ci_feetrack_api_key_32_chars
+          FEETRACK_STAFF_TOKEN_SECRET: ci_staff_signing_secret_32_characters
           SENTRY_DSN: https://public@example.ingest.sentry.io/1
           SENTRY_AUTH_TOKEN: ci_sentry_auth_token
           SENTRY_ORG: skf-karate
