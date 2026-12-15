@@ -302,7 +302,7 @@ export default function AthleteHubNav({ isBlackBeltCandidate = false, currentSes
         >
           <div className="kuroobi-dock__brand">
             <Image
-              src="/icons/icon-192.png"
+              src="/brand/team-skf-icon-192.png"
               alt="SKF"
               width={36}
               height={36}
@@ -557,7 +557,7 @@ export default function AthleteHubNav({ isBlackBeltCandidate = false, currentSes
               transition={{ delay: 0.1, duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
             >
               <Image
-                src="/icons/icon-192.png"
+                src="/brand/team-skf-icon-192.png"
                 alt="SKF"
                 width={36}
                 height={36}

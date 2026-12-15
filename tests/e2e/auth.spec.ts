@@ -47,7 +47,7 @@ test('invalid DOB login shows error', async ({ page }) => {
   await page.goto('/portal/login')
   await page.getByLabel('SKF ID').fill('SKF00MP000')
   await page.getByLabel('Date of Birth').fill('01-01-2000')
-  await page.getByRole('button', { name: /access portal/i }).click()
+  await page.getByRole('button', { name: /sign in to portal/i }).click()
   await expect(page.locator('.dojo-login__error')).toBeVisible()
   await expect(page.locator('.dojo-login__error')).toContainText('Invalid SKF ID or date of birth')
 })

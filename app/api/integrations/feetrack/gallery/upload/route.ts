@@ -1,3 +1,4 @@
+import { assertFeeTrackActionAccess } from '@/lib/server/auth/feetrack-action-access'
 import type { Session } from 'next-auth'
 import { revalidatePath } from 'next/cache'
 
@@ -174,6 +175,7 @@ export async function POST(request: Request) {
     const formData = await request.formData()
     const staff = await resolveFeeTrackStaffToken(formData.get('staffToken'))
     sessionFromStaff(staff)
+    assertFeeTrackActionAccess('upsert_gallery_photo', staff || {})
 
     const photoId = String(formData.get('photoId') || formData.get('id') || '').trim()
     const title = String(formData.get('title') || '').trim()

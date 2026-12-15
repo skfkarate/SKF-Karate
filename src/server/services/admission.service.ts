@@ -26,7 +26,7 @@ import {
   type AdmissionPromoCodeInput,
   type PublicAdmissionInput,
 } from '@/src/server/api/validators/admission.validator'
-import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
+import { AppError, AuthorizationError, ConflictError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 import { sendFeeTrackPushNotification } from '@/src/server/services/feetrack-push.service'
 import { FeeOperationsService } from '@/src/server/services/fee-operations.service'
@@ -1565,6 +1565,9 @@ export class AdmissionService {
       p_fingerprint: fingerprint,
       p_token: token,
     })
+    if (claim.error && ['PGRST202', 'PGRST205', '42703', '42883'].includes(claim.error.code)) {
+      throw new AppError('ADMISSION_SETUP_REQUIRED', 'Admission approval is awaiting server setup. An administrator must complete the approval-service migration before retrying.', 503)
+    }
     if (claim.error)
       throw new ConflictError(
         'Approval is processing or requires recovery. Retry the same approval after the current attempt finishes.'

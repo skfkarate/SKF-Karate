@@ -96,7 +96,7 @@ function DojoLoginInner({ fallbackCallbackUrl }) {
             transition={{ delay: 0.3, duration: 0.6 }}
           >
             <Image
-              src="/logo/SKF logo.png"
+              src="/brand/skf-karate.webp"
               alt="SKF Logo"
               width={34}
               height={34}

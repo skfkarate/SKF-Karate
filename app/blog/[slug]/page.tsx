@@ -96,7 +96,7 @@ export default async function BlogDetailPage({ params }: PageProps) {
       name: 'SKF Karate',
       logo: {
         '@type': 'ImageObject',
-        url: absoluteMediaUrl('/logo/SKF logo.png'),
+        url: absoluteMediaUrl('/brand/skf-karate-print.png'),
       },
     },
     datePublished: post.publishedAt || post.createdAt,

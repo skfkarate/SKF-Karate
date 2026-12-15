@@ -118,7 +118,7 @@ export default function Navbar() {
                         className="nav__brand"
                     >
                         <div className="nav__brand-stack">
-                            <Image src="/icons/icon-192.png" alt="SKF Karate" width={42} height={42} className="nav__brand-logo" priority />
+                            <Image src="/brand/team-skf-icon-192.png" alt="SKF Karate" width={42} height={42} className="nav__brand-logo" priority />
                             <span className="nav__brand-text">
                                 <span className="nav__brand-name">SKF</span>
                                 <span className="nav__brand-accent">KARATE</span>

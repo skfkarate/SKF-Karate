@@ -13,7 +13,7 @@ export const SITE_CONFIG = Object.freeze({
   FOUNDED_YEAR: 2011,
   SPORT: 'Karate',
   URL: process.env.NEXT_PUBLIC_APP_URL || 'https://www.skfkarate.org',
-  LOGO_PATH: '/logo/SKF logo.png',
+  LOGO_PATH: '/brand/skf-karate.webp',
   CITY: 'Bangalore',
   STATE: 'Karnataka',
   COUNTRY: 'IN',

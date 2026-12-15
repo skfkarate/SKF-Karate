@@ -71,7 +71,7 @@ export const cinematicValuesData = [
   { text: 'EXCELLENCE', img: '/gallery/Tournment8 starred.jpeg', pos: 'center 20%' },
   { text: 'RESPECT', img: '/gallery/Tournment.jpeg', pos: 'center 25%' },
   { text: 'FAMILY', img: '/gallery/In dojo 2 starred.jpeg', pos: 'center 25%' },
-  { text: 'HERE WE ARE', img: '/logo/SKF logo.png', isLogo: true },
+  { text: 'HERE WE ARE', img: '/brand/skf-karate.webp', isLogo: true },
 ] as { text: string; img: string; pos?: string; isLogo?: boolean }[]
 
 export const homeBookTrialCTAFeatures = [

@@ -20,7 +20,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -63,6 +63,9 @@ jobs:
 
       - name: Security audit
         run: npm run audit:production
+
+      - name: Complete dependency audit
+        run: npm audit --audit-level=low
 
       - name: Static asset audit
         run: npm run audit:assets:ci

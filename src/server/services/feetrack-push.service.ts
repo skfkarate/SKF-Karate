@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import webPush, { type PushSubscription } from 'web-push'
 import { supabaseAdmin, isSupabaseReady } from '@/lib/server/supabase'
 import { getActiveStaffById } from '@/lib/server/auth/staff'
-import { AuthorizationError, ValidationError } from '@/src/server/lib/errors'
+import { AppError, AuthorizationError, ValidationError } from '@/src/server/lib/errors'
 import { logger } from '@/src/server/lib/logger'
 
 export const pushCategories = [
@@ -119,6 +119,31 @@ export function getFeeTrackPushPublicKey() {
   return process.env.FEETRACK_WEB_PUSH_PUBLIC_KEY || process.env.WEB_PUSH_PUBLIC_KEY || ''
 }
 
+export async function getFeeTrackNotificationReadiness() {
+  const publicKey = getFeeTrackPushPublicKey()
+  const deliveryEnabled = process.env.FEETRACK_TEAM_PUSH_ROLLOUT === 'enabled'
+  if (!publicKey || !isSupabaseReady()) {
+    return { publicKey: '', available: false, deliveryEnabled: false, reason: 'Device notifications are not configured yet.' }
+  }
+  // Use real zero-row GETs. PostgREST HEAD responses alone do not reliably
+  // establish whether a table or a newly added column exists.
+  const checks = await Promise.all([
+    supabaseAdmin.from('push_subscriptions').select('team_preferences').limit(0),
+    supabaseAdmin.from('team_push_deliveries').select('subscription_id,staff_id,event_key').limit(0),
+    supabaseAdmin.from('team_notice_reads').select('staff_id,notice_key,read_at').limit(0),
+  ])
+  if (checks.some(result => result.error)) {
+    return { publicKey: '', available: false, deliveryEnabled: false, reason: 'Device notifications are awaiting server setup. You can still review updates in the app.' }
+  }
+  return { publicKey, available: true, deliveryEnabled, reason: deliveryEnabled ? '' : 'Automatic device alerts are awaiting rollout. Registered administrators can test their own device.' }
+}
+
+function storageFailure(error: { code?: string } | null, message: string): never {
+  const setup = ['PGRST205', '42703', '42883'].includes(error?.code || '')
+  throw new AppError(setup ? 'NOTIFICATIONS_SETUP_REQUIRED' : 'NOTIFICATIONS_UNAVAILABLE',
+    setup ? 'Notification preferences and read status are awaiting server setup. Operational updates are still available in the app.' : message, 503)
+}
+
 function configure() {
   const pub = getFeeTrackPushPublicKey()
   if (!pub || !isSupabaseReady()) return false
@@ -139,12 +164,16 @@ export async function saveFeeTrackPushSubscription(input: {
 }) {
   if (!input.staff.id || !validDevice(input.subscription))
     throw new ValidationError({ subscription: ['Unsupported device subscription.'] })
+  if (!['admin', 'instructor', 'fee_manager'].includes(input.staff.role || ''))
+    throw new AuthorizationError('This account cannot register device alerts.')
+  const readiness = await getFeeTrackNotificationReadiness()
+  if (!readiness.available) throw new AppError('NOTIFICATIONS_SETUP_REQUIRED', readiness.reason, 503)
   const { error } = await supabaseAdmin.rpc('register_team_device', {
     p_staff: input.staff.id,
     p_subscription: input.subscription,
     p_preferences: pushPreferences(input.preferences),
   })
-  if (error) throw new Error('Device registration unavailable.')
+  if (error) storageFailure(error, 'Device registration is temporarily unavailable.')
   return { saved: Boolean(await ownDevice(input.staff, input.subscription.endpoint)) }
 }
 
@@ -157,7 +186,7 @@ async function ownDevice(staff: Staff, endpoint: unknown) {
     .eq('staff_id', staff.id)
     .eq('endpoint', endpoint)
     .maybeSingle()
-  if (error) throw new Error('Device status unavailable.')
+  if (error) storageFailure(error, 'Device status is temporarily unavailable.')
   return data as Device | null
 }
 
@@ -224,7 +253,7 @@ async function deliver(
         .delete()
         .eq('id', device.id)
         .eq('staff_id', device.staff_id)
-    else if (status === 429 || status >= 500)
+    else if (!status || [408, 425, 429].includes(status) || status >= 500)
       await supabaseAdmin.from('team_push_deliveries').delete().match(identity)
     logger.warn('feetrack_push.delivery_failed', { status })
     return 'failed'
@@ -258,8 +287,8 @@ export async function readNoticeState(staff: Staff, noticeKey?: unknown) {
       throw new ValidationError({ noticeKey: ['Invalid notification identity.'] })
     const { error } = await supabaseAdmin
       .from('team_notice_reads')
-      .upsert({ staff_id: staff.id, notice_key: noticeKey }, { onConflict: 'staff_id,notice_key' })
-    if (error) throw new Error('Read status could not be saved.')
+      .upsert({ staff_id: staff.id, notice_key: noticeKey, read_at: new Date().toISOString() }, { onConflict: 'staff_id,notice_key' })
+    if (error) storageFailure(error, 'Read status could not be saved.')
   }
   const { data, error } = await supabaseAdmin
     .from('team_notice_reads')
@@ -267,6 +296,6 @@ export async function readNoticeState(staff: Staff, noticeKey?: unknown) {
     .eq('staff_id', staff.id)
     .order('read_at', { ascending: false })
     .limit(500)
-  if (error) throw new Error('Read status is unavailable.')
+  if (error) storageFailure(error, 'Read status is temporarily unavailable.')
   return data || []
 }

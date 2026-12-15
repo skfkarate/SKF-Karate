@@ -1,4 +1,6 @@
 import { canonicalBranchSlug } from '@/data/constants/branches'
+import { assertCandidateOperator, canAccessCandidateBranch, validateCandidatePatch } from '@/lib/server/auth/feetrack-candidate-access'
+import { assertFeeTrackActionAccess } from '@/lib/server/auth/feetrack-action-access'
 import type { Session } from 'next-auth'
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { ZodError } from 'zod'
@@ -146,7 +148,7 @@ import { AdmissionService, assertAdmissionScope } from '@/src/server/services/ad
 import { EventFeesService } from '@/src/server/services/event-fees.service'
 import { FeeOperationsService } from '@/src/server/services/fee-operations.service'
 import {
-  getFeeTrackPushPublicKey,
+  getFeeTrackNotificationReadiness,
   saveFeeTrackPushSubscription,
   deviceAction,
   readNoticeState,
@@ -485,14 +487,7 @@ function sessionBranchScope(session: FeeTrackSession) {
 }
 
 function canAccessBranch(session: FeeTrackSession, branch?: string | null) {
-  const rawScope = sessionBranchScope(session)
-  if (isExplicitGlobalScope(rawScope)) return true
-  const scope = normalizeKey(rawScope)
-  // Missing/blank/malformed scope must not grant unrestricted access.
-  if (!scope) return false
-  const branchKey = normalizeKey(branch)
-  if (!branchKey) return false
-  return branchKey === scope
+  return canAccessCandidateBranch(sessionBranchScope(session), branch ?? undefined)
 }
 
 function assertBranchAccess(session: FeeTrackSession, branch?: string | null) {
@@ -4318,9 +4313,7 @@ function assertPushSubscription(value: unknown) {
 async function getPushConfig() {
   return {
     success: true,
-    data: {
-      publicKey: getFeeTrackPushPublicKey(),
-    },
+    data: await getFeeTrackNotificationReadiness(),
   }
 }
 
@@ -4339,6 +4332,7 @@ async function handleAction(body: ActionBody) {
   if (body.action === 'login') return login(body)
 
   const session = await assertStaff(body)
+  assertFeeTrackActionAccess(body.action || '', session.user)
 
   switch (body.action) {
     case 'get_students':
@@ -4433,15 +4427,31 @@ async function handleAction(body: ActionBody) {
         throw new ValidationError({ year: ['Year and month are required'] })
       }
       return { success: true, data: await FeeOperationsService.setExamMonth(session, body.year, body.month) }
-    case 'get_bb_candidates':
-      return { success: true, data: await getAllBBCandidatesAcrossPrograms() }
+    case 'get_bb_candidates': {
+      assertCandidateOperator(session.user.role)
+      const candidates = await getAllBBCandidatesAcrossPrograms()
+      const scope = sessionBranchScope(session)
+      if (isExplicitGlobalScope(scope)) return { success: true, data: candidates }
+      const athletes = await getAllAthletesLive()
+      const branches = new Map(athletes.map(athlete => [athlete.skfId, athlete.branchName]))
+      return { success: true, data: candidates.filter(candidate => canAccessCandidateBranch(scope, branches.get(candidate.skf_id))) }
+    }
     case 'update_bb_candidate': {
+      assertCandidateOperator(session.user.role)
       const candidateId = String(body.candidateId || '')
       const updates = body.updates as Record<string, unknown>
       if (!candidateId || !updates || typeof updates !== 'object') {
         throw new ValidationError({ candidateId: ['Candidate ID and updates object are required'] })
       }
-      const updated = await updateBBCandidateAdmin(candidateId, updates)
+      const safeUpdates = validateCandidatePatch(updates)
+      const candidate = (await getAllBBCandidatesAcrossPrograms()).find(row => row.id === candidateId)
+      if (!candidate) throw new NotFoundError('Candidate')
+      const scope = sessionBranchScope(session)
+      if (!isExplicitGlobalScope(scope)) {
+        const athlete = (await getAllAthletesLive()).find(row => row.skfId === candidate.skf_id)
+        if (!canAccessCandidateBranch(scope, athlete?.branchName)) throw new AuthorizationError('This candidate is outside your branch scope.')
+      }
+      const updated = await updateBBCandidateAdmin(candidateId, safeUpdates)
       if (!updated) {
         throw new AppError('UPDATE_FAILED', 'Failed to update candidate', 500)
       }

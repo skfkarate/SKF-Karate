@@ -79,20 +79,22 @@
     "eslint": "^9.39.4",
     "eslint-config-next": "^16.4.6",
     "heic-convert": "^2.1.0",
-    "lighthouse": "^12.6.1",
+    "lighthouse": "^13.8.0",
     "pg": "^8.21.0",
     "prettier": "^3.8.1",
     "typescript": "^6.0.2",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "overrides": {
     "fast-uri": "3.1.9",
     "source-map-js": "1.2.2",
     "minimatch@10": {
+      ".": "11.0.13",
       "brace-expansion": "5.0.12"
     },
     "minimatch@9.0.9": {
-      "brace-expansion": "2.0.3"
+      ".": "11.0.13",
+      "brace-expansion": "5.0.12"
     },
     "brace-expansion@1": "1.1.21",
     "browserslist": "4.29.0",
@@ -112,6 +114,8 @@
     },
     "resend": {
       "svix": "1.92.2"
-    }
+    },
+    "minimatch@11": "11.0.13",
+    "cross-spawn@7": "7.1.2"
   }
 }

@@ -93,7 +93,9 @@ export function verifyFeeTrackStaffToken(
   options: { now?: number } = {}
 ): { staffId: string } | null {
   if (typeof token !== 'string' || !token) return null
-  const [encoded, signature] = token.split('.')
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [encoded, signature] = parts
   if (!encoded || !signature) return null
 
   let expected: string
@@ -106,8 +108,8 @@ export function verifyFeeTrackStaffToken(
 
   try {
     const parsed = JSON.parse(fromBase64url(encoded).toString('utf8')) as Partial<TokenPayload>
-    if (parsed.v !== TOKEN_VERSION || !parsed.sub) return null
-    if (typeof parsed.exp !== 'number' || parsed.exp < (options.now ?? Date.now())) return null
+    if (parsed.v !== TOKEN_VERSION || typeof parsed.sub !== 'string' || !parsed.sub) return null
+    if (typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp) || parsed.exp <= (options.now ?? Date.now())) return null
     return { staffId: String(parsed.sub) }
   } catch {
     return null

@@ -1,3 +1,4 @@
+import { assertFeeTrackActionAccess } from '@/lib/server/auth/feetrack-action-access'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import type { AuthUser } from '@/lib/server/auth/staff'
 import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
@@ -44,10 +45,13 @@ function assertIntegrationAccess(request: Request, staff: AuthUser | null) {
 }
 
 export async function GET(request: Request) {
+  // Keep Next.js request-time detection outside the application error handler.
+  const requestUrl = new URL(request.url)
   try {
-    const path = String(new URL(request.url).searchParams.get('path') || '').trim()
-    const staff = await resolveFeeTrackStaffToken(new URL(request.url).searchParams.get('staffToken'))
+    const path = String(requestUrl.searchParams.get('path') || '').trim()
+    const staff = await resolveFeeTrackStaffToken(request.headers.get('x-feetrack-staff-token') || requestUrl.searchParams.get('staffToken'))
     assertIntegrationAccess(request, staff)
+    assertFeeTrackActionAccess('get_portal_videos', staff || {})
 
     if (!isValidStoragePath(path)) {
       throw new ValidationError({ path: ['Invalid practice photo storage path.'] })

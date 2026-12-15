@@ -524,7 +524,7 @@ interface ReceiptProps {
   themeId?: 'skf_classic' | 'skf_minimal' | 'skf_iconic'
 }
 
-const logoPath = path.join(process.cwd(), 'public/logo/SKF logo.png')
+const logoPath = path.join(process.cwd(), 'public/brand/skf-karate-print.png')
 const stampPath = path.join(process.cwd(), 'public/logo/stamp.png')
 
 const formatDate = (value?: string) => {

@@ -1,3 +1,4 @@
+import { assertFeeTrackActionAccess } from '@/lib/server/auth/feetrack-action-access'
 import { revalidatePath } from 'next/cache'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
@@ -37,6 +38,7 @@ export async function POST(request: Request) {
     const form = await request.formData()
     const staff = await resolveFeeTrackStaffToken(form.get('staffToken'))
     assertIntegrationAccess(request, staff)
+    assertFeeTrackActionAccess('upsert_practice_folder', staff || {})
     if (!isSupabaseReady()) throw new AppError('EXTERNAL_SERVICE_ERROR', 'Supabase storage is not configured for practice photos.', 503)
 
     const title = String(form.get('title') || '').trim()

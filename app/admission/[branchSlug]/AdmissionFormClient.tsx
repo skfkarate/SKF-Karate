@@ -372,7 +372,7 @@ export default function AdmissionFormClient({ config }: { config: AdmissionConfi
         <div className="adm-intro">
           <div className="adm-intro__glow" />
           <div className="adm-intro__logo-wrap">
-            <Image src="/logo/SKF logo.png" alt="SKF Karate" width={120} height={120} className="adm-intro__logo-img" priority />
+            <Image src="/brand/skf-karate.webp" alt="SKF Karate" width={120} height={120} className="adm-intro__logo-img" priority />
             <div className="adm-brand adm-brand--intro">
               <span className="adm-brand__skf">SKF</span>
               <span className="adm-brand__karate">KARATE</span>

@@ -7,7 +7,7 @@ const OFFLINE_URL = '/offline.html'
 const PRECACHE_URLS = [
   OFFLINE_URL,
   '/manifest.json',
-  '/icons/icon-192.png',
+  '/brand/team-skf-icon-192.png',
   '/videos/august-4th-poster.webp',
 ]
 const STATIC_PREFIXES = [
