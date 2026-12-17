@@ -13,7 +13,6 @@ import {
   getAthleteBySkfIdLive,
 } from '@/lib/server/repositories/athletes-live'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
-import { getBlackBeltOverride } from '@/lib/server/temporary-black-belt-override'
 import { FeeReceiptsService } from '@/src/server/services/fee-receipts.service'
 
 const MONTHS = [
@@ -448,19 +447,8 @@ export class FeeLedgerService {
         const month = toMonthName(row.month)
         const monthIndex = getMonthIndex(month)
         
-        let amount = normalizeRupees(row.amount)
-        let sourceLabel = row.sourceLabel || ''
-        const override = getBlackBeltOverride(normalizedSkfId, monthIndex, row.year)
-        
-        if (
-          override &&
-          (!row.feeType || row.feeType === 'monthly') &&
-          row.status !== 'paid' &&
-          !String(row.sourceKey || '').trim()
-        ) {
-          amount = override.amount
-          sourceLabel = override.label
-        }
+        const amount = normalizeRupees(row.amount)
+        const sourceLabel = row.sourceLabel || ''
         const feeType = (row.feeType || 'monthly') as LedgerFeeType
         const dueDate = row.dueDate || (feeType === 'monthly' ? monthlyFeeDueDate(row.year, monthIndex) : '')
 
@@ -614,19 +602,8 @@ export class FeeLedgerService {
         const monthIndex = getMonthIndex(month)
         const status = deriveLedgerStatus(row)
 
-        let amount = normalizeRupees(row.amount)
-        let sourceLabel = row.sourceLabel || ''
-        const override = getBlackBeltOverride(skfId, monthIndex, row.year)
-        
-        if (
-          override &&
-          (!row.feeType || row.feeType === 'monthly') &&
-          row.status !== 'paid' &&
-          !String(row.sourceKey || '').trim()
-        ) {
-          amount = override.amount
-          sourceLabel = override.label
-        }
+        const amount = normalizeRupees(row.amount)
+        const sourceLabel = row.sourceLabel || ''
 
         return {
           id: row.id || null,

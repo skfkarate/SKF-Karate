@@ -48,7 +48,6 @@ export const EXTERNALLY_MANAGED_PORTAL_HREFS = [
   '/portal/fees',
   '/portal/timetable',
   '/portal/credits',
-  '/portal/blackbelt',
 ] as const
 
 /** True when the request path is a portal section hidden for externally-managed branches. */

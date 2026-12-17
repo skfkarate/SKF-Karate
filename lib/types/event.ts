@@ -33,7 +33,7 @@ export const EVENT_RESULT_OPTIONS: Record<string, string[]> = {
   seminar: ['absent', 'attended', 'completed'],
   camp: ['absent', 'attended', 'completed'],
   fun: ['absent', 'attended', 'completed'],
-  grading: ['pass', 'fail'],
+  grading: ['pass', 'fail', 'absent'],
 }
 
 export const EVENT_BELT_VALUES = BELTS.map((belt) => belt.colour)

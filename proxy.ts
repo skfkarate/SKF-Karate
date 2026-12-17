@@ -52,8 +52,12 @@ function buildContentSecurityPolicy(nonce: string, { secure }: { secure: boolean
   return [
     "default-src 'self'",
     `script-src ${scriptSources.join(' ')}`,
-    "style-src 'self'",
-    `style-src-elem 'self' 'nonce-${nonce}'`,
+    // Component runtimes (framer-motion and Next's style injections) create
+    // style elements after render and cannot attach the per-request nonce.
+    // Scripts stay nonce-locked; styles allow inline so the rendered UI is
+    // not silently stripped.
+    "style-src 'self' 'unsafe-inline'",
+    "style-src-elem 'self' 'unsafe-inline'",
     "style-src-attr 'unsafe-inline'",
     [
       "img-src 'self' data: blob:",

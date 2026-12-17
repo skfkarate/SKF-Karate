@@ -1,7 +1,7 @@
+import { isHistoricalInstallment } from '@/lib/server/historical-fee-policy'
 import type { FeeRow } from '@/types'
 import { ApiError } from '@/lib/server/api'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
-import { BLACK_BELT_INSTALLMENT_SOURCE, getBlackBeltOverride } from '@/lib/server/temporary-black-belt-override'
 import {
   ensureFeeRowsForStudent as ensureSheetFeeRowsForStudent,
   findFeeByReceiptIdLive as findSheetFeeByReceiptIdLive,
@@ -196,14 +196,14 @@ export async function ensureFeeRowsForStudent(
   const startMonth = startMonthForYear(options.enrolledDate, year)
   const { data: existingRows, error: existingError } = await supabaseAdmin
     .from('fee_records')
-    .select('month, amount, status, source_key, metadata')
+    .select('month, amount, status, source_key, source_label, source_type, metadata')
     .eq('skf_id', normalizedSkfId)
     .eq('fee_type', 'monthly')
     .eq('year', year)
 
   if (existingError) throwFeeRepositoryError(existingError)
 
-  const existingByMonth = new Map<string, { amount: number; status: string; manualFeeEdit: boolean }>(
+  const existingByMonth = new Map<string, { amount: number; status: string; manualFeeEdit: boolean; historicalInstallment: boolean }>(
     (existingRows || [])
       .filter((row) => !String(row.source_key || '').trim())
       .map((row) => [
@@ -212,12 +212,13 @@ export async function ensureFeeRowsForStudent(
           amount: Number(row.amount || 0),
           status: String(row.status || 'due'),
           manualFeeEdit: Boolean((row.metadata as Record<string, unknown> | null)?.manualFeeEdit),
+          historicalInstallment: isHistoricalInstallment(row),
         },
       ])
   )
   const now = new Date().toISOString()
   const rowsToInsert = []
-  const rowsToUpdate: Array<{ month: string; amount: number; label: string | null; allowPending: boolean }> = []
+  const rowsToUpdate: Array<{ month: string; amount: number; label: string | null; allowPending: boolean; previousAmount: number }> = []
   const targetMonthIndexes = Array.isArray(options.monthIndexes) && options.monthIndexes.length
     ? Array.from(new Set(options.monthIndexes))
       .map((index) => Number(index))
@@ -227,8 +228,7 @@ export async function ensureFeeRowsForStudent(
 
   for (const index of targetMonthIndexes) {
     const month = MONTHS[index]
-    const override = getBlackBeltOverride(normalizedSkfId, index, year)
-    const targetAmount = override?.amount ?? Number(options.monthlyFee || 0)
+    const targetAmount = Number(options.monthlyFee || 0)
     const existing = existingByMonth.get(month)
 
     if (existing === undefined) {
@@ -240,27 +240,23 @@ export async function ensureFeeRowsForStudent(
         amount: targetAmount,
         status: 'due',
         source_key: '',
-        source_label: override?.label || null,
+        source_label: null,
         due_date: `${year}-${String(index + 1).padStart(2, '0')}-01`,
-        metadata: override
-          ? {
-              temporaryOverride: BLACK_BELT_INSTALLMENT_SOURCE,
-              baseMonthlyFee: Number(options.monthlyFee || 0),
-            }
-          : {},
+        metadata: {},
         updated_at: now,
       })
       continue
     }
 
-    if (existing.manualFeeEdit) continue
+    if (existing.manualFeeEdit || existing.historicalInstallment || !['due', 'overdue', 'rejected'].includes(existing.status)) continue
 
     if (options.overwriteAmount && existing.amount !== targetAmount) {
       rowsToUpdate.push({
         month,
         amount: targetAmount,
-        label: override?.label || null,
-        allowPending: Boolean(override),
+        label: null,
+        allowPending: false,
+        previousAmount: existing.amount,
       })
     }
   }
@@ -291,7 +287,10 @@ export async function ensureFeeRowsForStudent(
       .eq('month', row.month)
       .eq('year', year)
       .eq('source_key', '')
+      .eq('amount', row.previousAmount)
       .is('metadata->manualFeeEdit', null)
+      .is('metadata->temporaryOverride', null)
+      .is('metadata->blackBeltInstallmentPartialPayment', null)
       .in('status', billableStatuses)
 
     if (error) throwFeeRepositoryError(error)

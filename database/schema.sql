@@ -164,8 +164,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- SKF-C-000001 through SKF-C-010000 are reserved for historically distributed
--- SKF certificates. SKF-C-010001 through SKF-C-010015 have already been
--- distributed, so fresh databases continue at SKF-C-010016.
+-- SKF certificates. SKF-C-010001 through SKF-C-010016 have already been
+-- distributed; migration 137 marks 010016 consumed, so allocation continues
+-- at SKF-C-010017 on both fresh and upgraded databases.
 CREATE SEQUENCE IF NOT EXISTS certificate_registration_seq START 10016;
 
 CREATE TABLE IF NOT EXISTS certificates (

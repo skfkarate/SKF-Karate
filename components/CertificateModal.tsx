@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { downloadCertificatePng, renderCertificateToCanvas } from '@/lib/certificates/exportPng'
+import { downloadCertificatePng } from '@/lib/certificates/exportPng'
+import { CertificateCanvas } from '@/components/CertificateCanvas'
 import type { CertificateData } from '@/lib/certificates/CertificateRenderer'
 import { Download, Share2, X, MessageCircle } from 'lucide-react'
 
@@ -16,7 +17,6 @@ export function CertificateModal({ isOpen, onClose, enrollmentId, skfId }: Certi
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [shareTooltip, setShareTooltip] = useState(false)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
 
   async function logEvent(eventType: string) {
     try {
@@ -35,17 +35,10 @@ export function CertificateModal({ isOpen, onClose, enrollmentId, skfId }: Certi
     try {
       const res = await fetch(`/api/certificates/${enrollmentId}/data?skfId=${skfId}`)
       const raw = await res.json()
-      if (raw.error) throw new Error(raw.error)
+      if (!res.ok || raw.error) throw new Error(typeof raw.error === 'string' ? raw.error : 'Certificate preview is unavailable.')
       
       setData(raw.data)
       
-      const canvas = await renderCertificateToCanvas(raw.data)
-      if (canvasRef.current && canvas) {
-        const ctx = canvasRef.current.getContext('2d')
-        canvasRef.current.width = canvas.width
-        canvasRef.current.height = canvas.height
-        ctx?.drawImage(canvas, 0, 0)
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load certificate')
     } finally {
@@ -116,7 +109,7 @@ export function CertificateModal({ isOpen, onClose, enrollmentId, skfId }: Certi
   const downloadPNG = () => {
     if (data) {
       logEvent('downloaded_png')
-      downloadCertificatePng(data, data.studentName)
+      void downloadCertificatePng(data, data.studentName).catch(() => setError('Unable to download certificate PNG.'))
     }
   }
 
@@ -176,8 +169,8 @@ export function CertificateModal({ isOpen, onClose, enrollmentId, skfId }: Certi
                   overflow: 'auto', padding: '1rem', touchAction: 'pinch-zoom'
                 }}
               >
-                <canvas 
-                  ref={canvasRef} 
+                {data && <CertificateCanvas
+                  data={data}
                   style={{
                     maxWidth: '92vw',
                     maxHeight: '75vh',
@@ -186,7 +179,7 @@ export function CertificateModal({ isOpen, onClose, enrollmentId, skfId }: Certi
                     borderRadius: '8px',
                     boxShadow: '0 20px 60px rgba(0,0,0,0.8), 0 0 80px rgba(243, 156, 18, 0.08)'
                   }} 
-                />
+                />}
               </motion.div>
 
               {/* Action Bar — mobile-optimized with large tap targets */}

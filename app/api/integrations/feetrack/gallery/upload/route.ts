@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
 import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
+import { optimizeImage } from '@/lib/server/image-optimization'
 import { ApiError } from '@/lib/server/api'
 import {
   createGalleryPhoto,
@@ -144,12 +145,13 @@ async function uploadStoredGalleryPhoto(file: File, category: string, title: str
   }
 
   await ensureGalleryBucket()
-  const extension = imageExtension(file)
-  const storagePath = `${safeFilename(category)}/${Date.now()}-${safeFilename(title)}.${extension}`
+  imageExtension(file)
   const buffer = Buffer.from(await file.arrayBuffer())
+  const optimized = await optimizeImage(buffer, 'gallery')
+  const storagePath = `${safeFilename(category)}/${Date.now()}-${safeFilename(title)}.${optimized.extension}`
 
-  const { error } = await supabaseAdmin.storage.from(GALLERY_BUCKET).upload(storagePath, buffer, {
-    contentType: file.type,
+  const { error } = await supabaseAdmin.storage.from(GALLERY_BUCKET).upload(storagePath, optimized.buffer, {
+    contentType: optimized.contentType,
     upsert: false,
   })
   if (error) {

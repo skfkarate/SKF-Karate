@@ -111,4 +111,17 @@ describe('manual monthly fee edits survive sync', () => {
     expect(state.is).toHaveBeenCalledWith('metadata->manualFeeEdit', null)
     expect(state.update).toHaveBeenCalled()
   })
+  it.each([
+    {temporaryOverride:'black_belt_exam_installment_2026'},
+    {blackBeltInstallmentPartialPayment:true},
+  ])('preserves historical installment rows during automatic overwrite sync: %j', async (metadata) => {
+    existingMetadata = metadata
+    const result = await ensureFeeRowsForStudent('SKF26TEST001', {
+      monthlyFee: 400, year: 2026, monthIndexes: [5], overwriteAmount: true,
+    })
+    expect(result).toEqual({created:0,updated:0})
+    expect(state.update).not.toHaveBeenCalled()
+    expect(state.upsert).not.toHaveBeenCalled()
+  })
+
 })

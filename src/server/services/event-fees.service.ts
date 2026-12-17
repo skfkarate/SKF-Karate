@@ -1,8 +1,8 @@
+import { canonicalDanQualification, DAN_QUALIFICATIONS } from '@/lib/grading/qualifications'
 import type { Session } from 'next-auth'
 
 import { BELTS } from '@/data/constants/belts'
 import { getAllAthletesLive } from '@/lib/server/repositories/athletes-live'
-import { getActiveBBProgram, getAllBBCandidates } from '@/lib/server/repositories/blackbelt-live'
 import { getAllEventsAdminLive, getEventByIdAdminLive } from '@/lib/server/repositories/events-live'
 import { resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
@@ -59,6 +59,7 @@ type MonthlyFeeStatusRow = {
 }
 
 type EventParticipant = {
+  qualificationTarget?: string | null
   id?: string | null
   athleteId?: string | null
   athleteName?: string | null
@@ -79,6 +80,8 @@ type EventParticipant = {
 }
 
 type EventLike = {
+  certificateCategory?: 'C' | 'D' | null
+  qualificationTarget?: string | null
   id: string
   name: string
   type?: string
@@ -233,6 +236,7 @@ function athleteName(athlete?: AthleteRecord | null) {
 
 function mapEventParticipant(participant: EventParticipant) {
   return {
+    qualificationTarget: participant.qualificationTarget,
     id: String(participant.id || ''),
     athleteId: String(participant.athleteId || ''),
     athleteName: String(participant.athleteName || participant.skfId || 'SKF Athlete'),
@@ -587,13 +591,6 @@ function calculateAmount(
   return normalizeAmount(config.defaultAmount)
 }
 
-async function getActiveBlackBeltCandidateSkfIds() {
-  const program = await getActiveBBProgram()
-  if (!program) return new Set<string>()
-  const candidates = await getAllBBCandidates(program.id)
-  return new Set(candidates.map((candidate) => normaliseSkfId(candidate.skf_id)).filter(Boolean))
-}
-
 function looksLikeBlackBelt(value?: string | null) {
   const normalized = normalizeKey(value)
   return [
@@ -649,14 +646,13 @@ function beltExamEligibilityReason(input: {
   athlete: AthleteRecord
   billingProfile?: BillingProfileRow | null
   hasMonthlyBreak: boolean
-  isBlackBeltCandidate: boolean
   eventDate: Date
   cutoffDate: Date
   current: ReturnType<typeof normalizeBelt>
   target: ReturnType<typeof nextBelt>
 }) {
-  if (input.isBlackBeltCandidate || looksLikeBlackBelt(input.athlete.currentBelt)) {
-    return 'Black belt candidates are excluded from this Kyu belt examination fee.'
+  if (looksLikeBlackBelt(input.athlete.currentBelt)) {
+    return 'Black belt and Dan grades are handled through event-specific Dan grading records, not this Kyu examination fee.'
   }
 
   const ambiguous = normalizeBeltKey(input.athlete.currentBelt)
@@ -669,7 +665,7 @@ function beltExamEligibilityReason(input: {
   }
 
   if (input.target.key === 'black') {
-    return 'Brown I promotion is handled only through the authorized Black Belt program; this Kyu examination fee does not apply.'
+    return 'Brown I to Black Belt promotion requires an explicit Dan grade examination record; this Kyu examination fee does not apply.'
   }
 
   const billingStatus = normalizeKey(input.billingProfile?.billing_status || 'active')
@@ -692,10 +688,9 @@ function beltExamEligibilityReason(input: {
 }
 
 async function buildPreview(session: Session, event: EventLike, config: EventFeeConfig, options: { requireAmount?: boolean } = {}) {
-  const [athletes, existingRows, blackBeltCandidateSkfIds] = await Promise.all([
+  const [athletes, existingRows] = await Promise.all([
     getAllAthletesLive() as Promise<AthleteRecord[]>,
     existingEventFeeRows(event.id),
-    config.feeCategory === 'belt_exam' ? getActiveBlackBeltCandidateSkfIds() : Promise.resolve(new Set<string>()),
   ])
   const existingBySkfId = new Map(existingRows.map((row) => [normaliseSkfId(row.skf_id), row]))
   const participantSkfIds = new Set((event.participants || []).map((p) => normaliseSkfId(String(p.skfId || ''))).filter(Boolean))
@@ -734,6 +729,7 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
     .filter((athlete) => {
       const skfId = normaliseSkfId(String(athlete.skfId || ''))
       const override = overrideBySkfId.get(skfId)
+      if (event.certificateCategory === 'D' && (!participantSkfIds.has(skfId) || withdrawnParticipantSkfIds.has(skfId))) return false
       // Withdrawn students must not receive new ordinary event charges.
       if (withdrawnParticipantSkfIds.has(skfId) && !(override && override.included === true && override.excluded !== true)) return false
       if (override && !override.excluded) return true
@@ -757,7 +753,11 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
     const included = Boolean(override?.included)
     const waived = Boolean(override?.waived)
     const current = normalizeBelt(athlete.currentBelt)
-    const target = config.feeCategory === 'belt_exam' ? nextBelt(athlete.currentBelt) : null
+    const dan = event.certificateCategory === 'D'
+    const danGrade = DAN_QUALIFICATIONS.find((g) => g.key === canonicalDanQualification(event.qualificationTarget || event.participants?.find(p => p.skfId === skfId)?.qualificationTarget))
+    const target = config.feeCategory === 'belt_exam'
+      ? dan ? (danGrade ? { key: danGrade.key, label: danGrade.label, kyu: danGrade.kyuOrDan, order: danGrade.order, aliases: new Set<string>() } : null) : nextBelt(athlete.currentBelt)
+      : null
     const existing = existingBySkfId.get(skfId)
     const branch = String(athlete.branchName || 'Unknown').trim()
     const registeredCategories = participantCategoriesBySkfId.get(skfId) ?? null
@@ -767,19 +767,17 @@ async function buildPreview(session: Session, event: EventLike, config: EventFee
     )
     const billingProfile = billingBySkfId.get(skfId) || null
     const eligibilityReason = config.feeCategory === 'belt_exam'
-      ? beltExamEligibilityReason({
+      ? dan ? 'Dan qualification eligibility requires independent review; registration does not award a grade.' : beltExamEligibilityReason({
           athlete,
           billingProfile,
           hasMonthlyBreak: monthlyBreakSkfIds.has(skfId),
-          isBlackBeltCandidate: blackBeltCandidateSkfIds.has(skfId),
           eventDate,
           cutoffDate,
           current,
           target,
         })
       : ''
-    const autoExcluded = !included && config.feeCategory === 'belt_exam' && (
-      blackBeltCandidateSkfIds.has(skfId) ||
+    const autoExcluded = !dan && !included && config.feeCategory === 'belt_exam' && (
       looksLikeBlackBelt(athlete.currentBelt) ||
       target?.key === 'black'
     )
@@ -953,6 +951,9 @@ export class EventFeesService {
             endDate: (event as Record<string, unknown>).endDate || '',
             status: event.status || '',
             hostingBranch: event.hostingBranch || '',
+            certificateCategory: event.certificateCategory ?? null,
+            qualificationTarget: event.qualificationTarget ?? null,
+            qualificationChoices: event.certificateCategory === 'D' ? DAN_QUALIFICATIONS : this.beltSequence,
             venue: (event as Record<string, unknown>).venue || '',
             city: (event as Record<string, unknown>).city || '',
             state: (event as Record<string, unknown>).state || '',

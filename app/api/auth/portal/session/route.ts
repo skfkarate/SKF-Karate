@@ -1,6 +1,4 @@
 import { withRoute } from '@/src/server/lib/route'
-import { logger } from '@/src/server/lib/logger'
-import { isBBCandidate } from '@/lib/server/repositories/blackbelt-live'
 
 export const GET = withRoute(
   {
@@ -15,20 +13,12 @@ export const GET = withRoute(
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    let isBlackBeltCandidate = false
-    try {
-      isBlackBeltCandidate = await isBBCandidate(session.skfId)
-    } catch (error) {
-      logger.error('session.black_belt_check_failed', { skfId: session.skfId, error })
-    }
-
     return Response.json({
       skfId: session.skfId,
       name: session.name || null,
       branch: session.branch || null,
       belt: session.belt || null,
       role: session.role || 'student',
-      isBlackBeltCandidate,
     })
   }
 )

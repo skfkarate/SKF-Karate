@@ -139,11 +139,6 @@ vi.mock('@/lib/server/repositories/gallery-live', () => ({
   updateGalleryPhoto: vi.fn(),
 }))
 
-vi.mock('@/lib/server/repositories/blackbelt-live', () => ({
-  getAllBBCandidatesAcrossPrograms: vi.fn(async () => []),
-  updateBBCandidateAdmin: vi.fn(),
-}))
-
 vi.mock('@/src/server/services/admission.service', () => ({
   AdmissionService: {},
 }))

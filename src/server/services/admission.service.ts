@@ -647,10 +647,14 @@ async function findDuplicateWarnings(input: {
 async function uploadFinalProfilePhoto(skfId: string, photo: PhotoUpload) {
   const webpPhoto = await convertFinalProfilePhotoToWebp(photo)
   const normalizedSkfId = normaliseSkfId(skfId)
-  const path = `${normalizedSkfId}/${normalizedSkfId}.webp`
+  // Immutable replacement path: write first, then persist this exact reference.
+  // The previous object is retained so a failed approval cannot break a live
+  // profile photo; orphan cleanup is a separate dry-run process.
+  const digest = createHash('sha256').update(webpPhoto.buffer).digest('hex').slice(0, 16)
+  const path = `${normalizedSkfId}/${normalizedSkfId}-${Date.now()}-${digest}.webp`
   const { error } = await supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).upload(path, webpPhoto.buffer, {
     contentType: webpPhoto.mimeType,
-    upsert: true,
+    upsert: false,
   })
 
   if (error) throw error

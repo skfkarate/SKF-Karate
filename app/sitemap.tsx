@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next'
 
+import { getPublicAthleteSitemapEntriesLive } from '@/lib/server/repositories/athletes-live'
 import { getPublishedBlogPostsLive } from '@/lib/server/repositories/blogs-live'
 import { getAllCitiesLive } from '@/lib/server/repositories/classes-live'
 import { getAllEventsLive } from '@/lib/server/repositories/events-live'
@@ -31,6 +32,7 @@ const staticRoutes: SitemapRoute[] = [
   { path: '/rankings', priority: 0.9, changeFrequency: 'weekly' },
   { path: '/honours', priority: 0.8, changeFrequency: 'monthly' },
   { path: '/gallery', priority: 0.8, changeFrequency: 'monthly' },
+  { path: '/athlete/search', priority: 0.7, changeFrequency: 'monthly' },
   { path: '/blog', priority: 0.8, changeFrequency: 'weekly' },
   { path: '/shop', priority: 0.8, changeFrequency: 'weekly' },
   { path: '/techniques', priority: 0.8, changeFrequency: 'weekly' },
@@ -46,7 +48,7 @@ function uniqueRoutes(routes: SitemapRoute[]) {
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const [cities, events, tournaments, posts, products, senseis, executiveCommittee] = await Promise.all([
+  const [cities, events, tournaments, posts, products, senseis, executiveCommittee, publicAthletes] = await Promise.all([
     getAllCitiesLive(),
     getAllEventsLive(),
     getAllTournamentsLive(),
@@ -54,6 +56,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     getProducts(),
     getPublicSenseisLive(),
     getPublicExecutiveCommitteeLive(),
+    getPublicAthleteSitemapEntriesLive(),
   ])
 
   const classRoutes = cities.flatMap((city) => {
@@ -121,7 +124,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     changeFrequency: 'monthly' as const,
   }))
 
-  return uniqueRoutes([
+  const athleteRoutes: MetadataRoute.Sitemap = publicAthletes.map((athlete) => ({
+    url: absoluteSiteUrl(`/athlete/${encodeURIComponent(athlete.skfId)}`),
+    lastModified: athlete.lastModified ? new Date(athlete.lastModified) : LAST_MODIFIED,
+    changeFrequency: 'monthly',
+    priority: 0.6,
+  }))
+
+  const staticEntries = uniqueRoutes([
     ...staticRoutes,
     ...classRoutes,
     ...eventRoutes,
@@ -136,4 +146,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     changeFrequency: route.changeFrequency,
     priority: route.priority,
   }))
+
+  return [...staticEntries, ...athleteRoutes]
 }

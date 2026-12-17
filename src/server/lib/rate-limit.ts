@@ -20,6 +20,7 @@ const RATE_LIMITS = {
   write: { name: 'write', limit: 30, window: '1m' },
   contact: { name: 'contact', limit: 3, window: '15m' },
   lookup: { name: 'lookup', limit: 5, window: '1m' },
+  certificateRender: { name: 'certificateRender', limit: 6, window: '5m' },
   certificateLookup: { name: 'certificateLookup', limit: 20, window: '5m' },
   // Portal login has two guards: a generous shared-network cap for class/dojo bursts,
   // plus a stricter per-SKF-ID cap to slow credential guessing.

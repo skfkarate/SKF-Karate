@@ -222,7 +222,7 @@ export function withRoute<TBody = Record<string, never>, TQuery = Record<string,
         response,
         { 'X-Request-ID': requestId },
         rateLimitHeaders,
-        options.cacheControl ? { 'Cache-Control': options.cacheControl } : undefined
+        options.cacheControl ? { 'Cache-Control': options.cacheControl, ...(options.cacheControl.includes('private') ? { Vary: 'Cookie, Authorization' } : {}) } : undefined
       )
 
       logger.info('api.request', {
@@ -253,7 +253,7 @@ export function withRoute<TBody = Record<string, never>, TQuery = Record<string,
         systemAlert: isServerError,
       })
 
-      return withResponseHeaders(response, { 'X-Request-ID': requestId }, rateLimitHeaders)
+      return withResponseHeaders(response, { 'X-Request-ID': requestId, 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }, rateLimitHeaders)
     }
   }
 }

@@ -52,6 +52,8 @@ type EventDatabaseRow = {
   is_featured?: boolean | null
   is_results_published?: boolean | null
   show_in_journey?: boolean | null
+  certificate_category?: 'C' | 'D' | null
+  qualification_target?: string | null
   hosting_branch?: string | null
   participants?: unknown
   results?: unknown
@@ -90,6 +92,8 @@ export type EventRecord = {
   isResultsPublished: boolean
   showInJourney: boolean
   hostingBranch: string
+  certificateCategory?: 'C' | 'D' | null
+  qualificationTarget?: string | null
   participants: EventParticipant[]
   results: EventResult[]
   resultsAppliedAt: string
@@ -152,6 +156,8 @@ function normaliseEventPayload(
       typeof input.showInJourney === 'boolean'
         ? input.showInJourney
         : existing?.showInJourney ?? false,
+    certificateCategory: input.certificateCategory === undefined ? existing?.certificateCategory : input.certificateCategory,
+    qualificationTarget: input.qualificationTarget === undefined ? existing?.qualificationTarget : input.qualificationTarget,
     hostingBranch: input.hostingBranch || existing?.hostingBranch || '',
     participants: Array.isArray(input.participants)
       ? input.participants
@@ -192,6 +198,8 @@ function mapEventRowToRecord(row: EventDatabaseRow): EventRecord {
     isFeatured: Boolean(row.is_featured),
     isResultsPublished: Boolean(row.is_results_published),
     showInJourney: Boolean(row.show_in_journey),
+    certificateCategory: row.certificate_category,
+    qualificationTarget: row.qualification_target,
     hostingBranch: row.hosting_branch || '',
     participants: Array.isArray(row.participants) ? row.participants : [],
     results: Array.isArray(row.results) ? row.results : [],
@@ -223,6 +231,8 @@ function mapEventRecordToRow(record: EventRecord): Record<string, unknown> {
     is_featured: Boolean(record.isFeatured),
     is_results_published: Boolean(record.isResultsPublished),
     show_in_journey: Boolean(record.showInJourney),
+    ...(record.certificateCategory !== undefined ? { certificate_category: record.certificateCategory } : {}),
+    ...(record.qualificationTarget !== undefined ? { qualification_target: record.qualificationTarget } : {}),
     hosting_branch: record.hostingBranch || null,
     participants: Array.isArray(record.participants) ? record.participants : [],
     results: Array.isArray(record.results) ? record.results : [],

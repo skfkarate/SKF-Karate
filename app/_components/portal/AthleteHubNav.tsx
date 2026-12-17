@@ -4,13 +4,13 @@ import React, { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
-import { UserCircle, PlayCircle, Award, CreditCard, LogOut, Calendar, Bell, TrendingUp, Flag, Trophy, Map, X, Menu, ChevronLeft, Loader2, ChevronDown } from 'lucide-react'
+import { UserCircle, PlayCircle, Award, CreditCard, LogOut, Calendar, Bell, TrendingUp, Flag, Trophy, Map, X, Menu, ChevronLeft, Loader2, ChevronDown, ShieldCheck } from 'lucide-react'
 import Image from 'next/image'
 import { PORTAL_NAV_ITEMS } from '@/data/constants/navigation'
 import { EXTERNALLY_MANAGED_PORTAL_HREFS, isExternallyManagedBranch } from '@/data/constants/branches'
 
 /** Map icon names (from data) → Lucide components (JSX) */
-const ICON_COMPONENTS = { UserCircle, PlayCircle, Award, CreditCard, Calendar, Bell, TrendingUp, Flag, Trophy, Map } as const
+const ICON_COMPONENTS = { UserCircle, PlayCircle, Award, CreditCard, Calendar, Bell, TrendingUp, Flag, Trophy, Map, ShieldCheck } as const
 
 const navLinks = PORTAL_NAV_ITEMS.map(item => ({
   ...item,
@@ -70,9 +70,9 @@ function useScrollDirection() {
 }
 
 type AthleteHubNavProps = {
-  isBlackBeltCandidate?: boolean
   currentSession?: PortalSessionView | null
   currentAthlete?: PortalAthleteView | null
+  certificateOwnerOnly?: boolean
 }
 
 type PortalSessionView = {
@@ -134,7 +134,7 @@ function PortalAvatar({
   return <UserCircle size={20} />
 }
 
-export default function AthleteHubNav({ isBlackBeltCandidate = false, currentSession, currentAthlete }: AthleteHubNavProps) {
+export default function AthleteHubNav({ currentSession, currentAthlete, certificateOwnerOnly = false }: AthleteHubNavProps) {
   const pathname = usePathname()
   const router = useRouter()
   const [isHovered, setIsHovered] = useState(false)     // Desktop dock hover
@@ -179,16 +179,14 @@ export default function AthleteHubNav({ isBlackBeltCandidate = false, currentSes
 
 
   // Filter links: externally managed branches (e.g. Kunigal) never see
-  // branch-managed sections (fees/timetable/credits/black belt), and the
-  // Black Belt link is only shown to assigned candidates. The exclusion is
+  // branch-managed sections (fees/timetable/credits). The exclusion is
   // checked first so it always wins.
+  // Certificate-owner-only sessions (discontinued/former) may access only My Certificates.
   const isExternallyManaged = isExternallyManagedBranch(currentAthlete?.branchName)
   const visibleNavLinks = navLinks.filter(link => {
+    if (certificateOwnerOnly) return link.href === '/portal/certificates'
     if (isExternallyManaged && (EXTERNALLY_MANAGED_PORTAL_HREFS as readonly string[]).includes(link.href)) {
       return false
-    }
-    if (link.href === '/portal/blackbelt') {
-      return isBlackBeltCandidate
     }
     return true
   })

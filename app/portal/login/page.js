@@ -11,14 +11,17 @@ export default async function LoginPage({ searchParams }) {
   // 1. Server-side session check (eliminates the login flicker)
   let portal = null
   try {
-    portal = await getPortalAthleteFromCookies()
+    portal = await getPortalAthleteFromCookies({ allowCertificateOwner: true })
   } catch {
     portal = null
   }
   
   // 2. Immediate server-side redirect if logged in
   if (portal) {
-    redirect(callbackUrl)
+    const target = portal.certificateOwnerOnly
+      ? (callbackUrl.startsWith('/portal/certificates') ? callbackUrl : '/portal/certificates')
+      : callbackUrl
+    redirect(target)
   }
 
   // 3. Render login form only if definitely not logged in

@@ -1,8 +1,7 @@
 /**
  * seed-herohalli-students.mjs
  *
- * Seeds 18 Herohalli branch students into the `athletes` table
- * and enrolls 6 of them in the active Black Belt program.
+ * Seeds 18 Herohalli branch students into the `athletes` table.
  *
  * Safe to re-run — uses upserts with `skf_id` conflict resolution.
  *
@@ -91,16 +90,6 @@ const RAW_STUDENTS = [
   ['SKF25HE002', 'MANAV',              '',           'M', '',                 '9686244845', '9686244845', '',                                 '',           'NOT ACTIVE'],
   ['SKF25HE003', 'MRITHIKA P',         '06/02/2015', 'F', 'Prakash D',        '9108699585', '9108699585', '',                                 '',           'Active'],
   ['SKF26HE001', 'M MONISHPRASAD',     '24/07/2020', 'M', 'Murthy G K',      '6366669065', '6366669065', '',                                 '',           'Active'],
-]
-
-// SKF IDs for Black Belt program enrollment
-const BB_CANDIDATE_SKF_IDS = [
-  'SKF13BL000',
-  'SKF20HE001',
-  'SKF20HE002',
-  'SKF20HE003',
-  'SKF21HE001',
-  'SKF21HE003',
 ]
 
 /* ═══════════════════ Helpers ═══════════════════ */
@@ -242,128 +231,10 @@ async function main() {
     }
   }
 
-  // ─── Step 2: Find the active Black Belt program ───
-  console.log('\n─── Black Belt Program Enrollment ───\n')
-
-  let { data: bbProgram, error: bbError } = await supabase
-    .from('bb_programs')
-    .select('id, title, status')
-    .eq('status', 'active')
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-
-  if (bbError) {
-    console.error('Could not query bb_programs:', bbError.message)
-    console.log('Skipping Black Belt enrollment. You can re-run after creating a BB program.')
-    return
-  }
-
-  if (!bbProgram) {
-    console.log('No active Black Belt program found.')
-    console.log('Creating a default Black Belt program...')
-
-    const { data: newProgram, error: createError } = await supabase
-      .from('bb_programs')
-      .insert({
-        title: 'Black Belt Examination 2026',
-        slug: 'bb-exam-2026',
-        tagline: 'SKF Karate Black Belt Examination Program',
-        exam_date: '2026-10-19',
-        program_start: '2026-05-19',
-        program_end: '2026-10-19',
-        status: 'active',
-        exam_components: [],
-        wkf_documents: [],
-        config: {},
-      })
-      .select('id, title')
-      .single()
-
-    if (createError) {
-      console.error('Failed to create BB program:', createError.message)
-      console.log('Skipping Black Belt enrollment.')
-      return
-    }
-
-    console.log(`  Created program: "${newProgram.title}" (${newProgram.id})`)
-    bbProgram = newProgram
-  } else {
-    console.log(`Active program: "${bbProgram.title}" (${bbProgram.id})`)
-  }
-
-  // ─── Step 3: Enroll BB candidates ───
-  console.log('')
-
-  for (let i = 0; i < BB_CANDIDATE_SKF_IDS.length; i++) {
-    const skfId = BB_CANDIDATE_SKF_IDS[i]
-    const student = RAW_STUDENTS.find((r) => r[0] === skfId)
-    if (!student) {
-      console.error(`  ✗ ${skfId} — not found in student data`)
-      continue
-    }
-
-    const displayName = titleCase(student[1])
-
-    const candidatePayload = {
-      program_id: bbProgram.id,
-      skf_id: skfId,
-      display_name: displayName,
-      display_code: `BB-${String(i + 1).padStart(2, '0')}`,
-      photo_url: null,
-      weapon_group: 'bo_staff',
-      bunkai_group: i % 2 === 0 ? 'group_a' : 'group_b',
-      self_defense_day: 'saturday',
-
-      first_aid_status: 'not_started',
-      marketing_status: 'in_progress',
-      tournament_kata_status: 'not_won',
-      tournament_kumite_status: 'not_won',
-
-      fitness_baseline_done: false,
-      fitness_baseline_data: {},
-      fitness_retest_done: false,
-      fitness_retest_data: {},
-      fitness_improved: null,
-
-      wkf_kumite_status: 'not_started',
-      wkf_kata_status: 'not_started',
-      wkf_referee_status: 'not_started',
-
-      weapon_status: 'not_started',
-      bunkai_status: 'not_done',
-
-      self_defense_months: { month_1: false, month_2: false, month_3: false, month_4: false },
-
-      video_count: 0,
-      video_target: 16,
-
-      teaching_status: 'active',
-      mock_exam_done: false,
-      readiness: 'attention_needed',
-
-      exam_score: null,
-      exam_result: null,
-      exam_component_scores: {},
-
-      instructor_notes: '',
-      sort_order: i + 1,
-    }
-
-    const candidateResult = await upsertWithFallback('bb_candidates', candidatePayload, 'program_id,skf_id')
-
-    if (!candidateResult.ok) {
-      console.error(`  ✗ ${skfId} (${displayName}):`, candidateResult.error)
-    } else {
-      console.log(`  ✓ ${skfId} — ${displayName} enrolled as ${candidatePayload.display_code}`)
-    }
-  }
-
   // ─── Summary ───
   console.log('\n═══════════════════════════════════════')
   console.log(' Seed Complete')
   console.log(`   Athletes upserted: ${athletePayloads.length}`)
-  console.log(`   BB candidates enrolled: ${BB_CANDIDATE_SKF_IDS.length}`)
   console.log('═══════════════════════════════════════\n')
 }
 

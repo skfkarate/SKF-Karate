@@ -639,9 +639,39 @@ export async function getFeaturedAthletesLive() {
 
   return cloneAthleteData(
     athletes.filter(
-      (athlete) => athlete.isFeatured && athlete.isPublic && athlete.status === 'active'
+      (athlete) => athlete.isFeatured && athlete.isPublic
     )
   )
+}
+
+/**
+ * Approved public profiles for sitemap discovery. Only rows explicitly marked
+ * is_public are returned; admission-pending identities are never indexed.
+ * A missing column/DB outage returns an empty list rather than leaking or
+ * breaking the sitemap.
+ */
+export async function getPublicAthleteSitemapEntriesLive(): Promise<Array<{ skfId: string; lastModified: string | null }>> {
+  try {
+    if (!isSupabaseReady()) {
+      return getAllAthletes()
+        .filter((athlete) => athlete.isPublic && !athlete.admissionPending && athlete.skfId)
+        .map((athlete) => ({ skfId: String(athlete.skfId), lastModified: athlete.updatedAt || null }))
+    }
+    const { data, error } = await supabaseAdmin
+      .from('athletes')
+      .select('skf_id,updated_at')
+      .eq('is_public', true)
+      .eq('admission_pending', false)
+      .order('updated_at', { ascending: false })
+      .limit(5000)
+    if (error) throw error
+    return (data || [])
+      .map((row) => ({ skfId: String(row.skf_id || ''), lastModified: row.updated_at || null }))
+      .filter((entry) => entry.skfId)
+  } catch (error) {
+    logger.warn('athletes_live.sitemap_profiles_unavailable', { error })
+    return []
+  }
 }
 
 export async function searchAthletesByNameLive(query: string) {
@@ -678,7 +708,9 @@ export async function searchAthletesByNameLive(query: string) {
 
   return athletes
     .filter((athlete) => {
-      if (!athlete.isPublic || athlete.status !== 'active') return false
+      // Approved public profiles remain discoverable after discontinuation.
+      // Ranking eligibility is handled separately and must not be inferred here.
+      if (!athlete.isPublic) return false
 
       const fields = getSearchFields(athlete)
       return (
@@ -740,7 +772,7 @@ export async function getFeaturedAthleteSearchResultsLive(limit = 6) {
   const rankMap = new Map(rankSnapshots.map((entry) => [String(entry.athleteId), entry]))
 
   const featured = athletes
-    .filter((athlete) => athlete.isPublic && athlete.status === 'active')
+    .filter((athlete) => athlete.isPublic)
     .sort((a, b) => {
       const aRank = rankMap.get(String(a.id))
       const bRank = rankMap.get(String(b.id))

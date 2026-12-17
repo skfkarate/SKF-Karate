@@ -9,7 +9,6 @@ export interface CertificateConfig {
   completionDate: string | null
   issuerName: string | null
   certificateNumber?: string | null
-  verificationCode?: string | null
   certificateType?: string | null
   unlocked: boolean
   skfId: string

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import type { Session } from 'next-auth'
 
+import { optimizeImage } from '@/lib/server/image-optimization'
 import type { AuthUser } from '@/lib/server/auth/staff'
 import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
 import { ApiError } from '@/lib/server/api'
@@ -153,34 +155,6 @@ async function ensureProfilePhotoBucket() {
   }
 }
 
-async function removeOldProfileImages(skfId: string, currentPath: string) {
-  const { data, error } = await supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).list(skfId, {
-    limit: 100,
-  })
-  if (error) {
-    throw new AppError(
-      'EXTERNAL_SERVICE_ERROR',
-      error.message || 'Unable to inspect old profile photos.',
-      503
-    )
-  }
-
-  const oldPaths = (data || [])
-    .filter((entry) => `${skfId}/${entry.name}` !== currentPath)
-    .map((entry) => `${skfId}/${entry.name}`)
-
-  if (!oldPaths.length) return
-
-  const { error: removeError } = await supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).remove(oldPaths)
-  if (removeError) {
-    throw new AppError(
-      'EXTERNAL_SERVICE_ERROR',
-      removeError.message || 'Unable to remove old profile photos.',
-      503
-    )
-  }
-}
-
 function assertSafeStoragePath(skfId: string, storagePath: string) {
   const normalized = String(storagePath || '').trim()
   if (!normalized || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(normalized) || normalized.includes('..') || normalized.startsWith('/')) {
@@ -207,14 +181,20 @@ async function uploadStoredProfilePhoto(skfId: string, file: File) {
   }
 
   await ensureProfilePhotoBucket()
-  const extension = imageExtension(file)
-  const storagePath = `${skfId}/${skfId}.${extension}`
-  assertSafeStoragePath(skfId, storagePath)
+  imageExtension(file)
   const buffer = Buffer.from(await file.arrayBuffer())
+  const optimized = await optimizeImage(buffer, 'profile-photo')
+  const digest = createHash('sha256').update(optimized.buffer).digest('hex').slice(0, 16)
+  // A new immutable object path is written first; the database reference is
+  // updated only after the upload succeeds. Existing objects are retained so a
+  // failed or racing replacement can never leave a broken reference. Orphan
+  // cleanup is a separate, reference-aware dry-run process.
+  const storagePath = `${skfId}/${skfId}-${Date.now()}-${digest}.${optimized.extension}`
+  assertSafeStoragePath(skfId, storagePath)
 
-  const { error } = await supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).upload(storagePath, buffer, {
-    contentType: file.type,
-    upsert: true,
+  const { error } = await supabaseAdmin.storage.from(PROFILE_PHOTO_BUCKET).upload(storagePath, optimized.buffer, {
+    contentType: optimized.contentType,
+    upsert: false,
   })
   if (error) {
     throw new AppError(
@@ -223,8 +203,6 @@ async function uploadStoredProfilePhoto(skfId: string, file: File) {
       503
     )
   }
-
-  await removeOldProfileImages(skfId, storagePath)
 
   // Store only the private storage object path. The consent-aware photo route
   // resolves it on demand; never persist or return a public storage URL.

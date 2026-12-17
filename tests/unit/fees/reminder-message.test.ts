@@ -138,13 +138,13 @@ describe('fee reminder messages', () => {
       success: true,
       status: 'prepared',
     }))
-    expect(result.results[0].message).toContain('Black Belt Exam Installment - June 2026: ₹2,000')
+    expect(result.results[0].message).toContain('Monthly Fee - June 2026: ₹400')
     expect(result.results[0].message).toContain('Black Belt Examination 2026 - October 2026: ₹5,000')
-    expect(result.results[0].message).toContain('Total pending: ₹7,000.')
+    expect(result.results[0].message).toContain('Total pending: ₹5,400.')
     expect(result.results[0].selectedFees).toContainEqual(expect.objectContaining({
       feeRecordId: '11111111-1111-4111-8111-111111111111',
-      amount: 2000,
-      label: 'Black Belt Exam Installment',
+      amount: 400,
+      label: 'Monthly Fee',
     }))
     expect(result.results[0].messageUrl).toContain('https://wa.me/919876543210')
   })

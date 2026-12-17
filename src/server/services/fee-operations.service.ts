@@ -1,3 +1,4 @@
+import { isHistoricalInstallment, suppressHistoricalMonthlyReceipt } from '@/lib/server/historical-fee-policy'
 import { canonicalBranchSlug } from '@/data/constants/branches'
 import type { Session } from 'next-auth'
 import { createHash, randomUUID } from 'node:crypto'
@@ -6,7 +7,6 @@ import { getAllAthletesLive, getAthleteBySkfIdLive, setAthletePortalStatus } fro
 import { ensureFeeRowsForStudent } from '@/lib/server/repositories/fee-records'
 import { getLocalProfilePhotoFile, resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
-import { BLACK_BELT_INSTALLMENT_SOURCE, getBlackBeltOverride } from '@/lib/server/temporary-black-belt-override'
 import { normaliseSkfId } from '@/lib/utils/registration'
 import { env } from '@/src/server/config/env'
 import { AuthorizationError, ExternalServiceError, NotFoundError, ValidationError } from '@/src/server/lib/errors'
@@ -505,82 +505,12 @@ function normalizeFeeRecord(row: Record<string, unknown>): FeeRecord {
   }
 }
 
-function temporaryMonthlyFeeOverride(
-  skfId: string,
-  feeType: FeeType,
-  month: string,
-  year: number,
-  options?: {
-    status?: FeeStatus | null
-    sourceKey?: string | null
-    metadata?: Record<string, unknown> | null
-  }
-) {
-  if (feeType !== 'monthly') return null
-  if (options?.status === 'paid') return null
-  if (String(options?.sourceKey || '').trim()) return null
-  if (options?.metadata?.manualFeeEdit) return null
-
-  const installment = getBlackBeltOverride(skfId, monthIndex(month), year)
-  if (installment) {
-    return {
-      ...installment,
-      source: BLACK_BELT_INSTALLMENT_SOURCE,
-    }
-  }
-
-  return null
-}
-
 function effectiveFeeRecordAmount(row: FeeRecord) {
-  return temporaryMonthlyFeeOverride(row.skf_id, row.fee_type, row.month, row.year, {
-    status: row.status,
-    sourceKey: row.source_key,
-    metadata: row.metadata,
-  })?.amount ?? normalizeAmount(row.amount)
+  return normalizeAmount(row.amount)
 }
 
 function effectiveFeeRecordSourceLabel(row: FeeRecord) {
-  return temporaryMonthlyFeeOverride(row.skf_id, row.fee_type, row.month, row.year, {
-    status: row.status,
-    sourceKey: row.source_key,
-    metadata: row.metadata,
-  })?.label || row.source_label
-}
-
-async function alignFeeRecordAmountWithTemporaryOverride(row: FeeRecord): Promise<FeeRecord> {
-  if (row.status === 'paid') return row
-
-  const override = temporaryMonthlyFeeOverride(row.skf_id, row.fee_type, row.month, row.year, {
-    status: row.status,
-    sourceKey: row.source_key,
-    metadata: row.metadata,
-  })
-  if (!override) return row
-
-  const currentAmount = normalizeAmount(row.amount)
-  const currentLabel = String(row.source_label || '')
-  if (currentAmount === override.amount && currentLabel === override.label) return row
-
-  const metadata = {
-    ...(row.metadata || {}),
-    temporaryOverride: override.source,
-    baseAmountBeforeOverride: row.metadata?.baseAmountBeforeOverride ?? currentAmount,
-  }
-  const { data, error } = await supabaseAdmin
-    .from('fee_records')
-    .update({
-      amount: override.amount,
-      source_label: override.label,
-      metadata,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', row.id)
-    .select('*')
-    .single()
-  if (error) throwFeeDatabaseError(error)
-
-  return normalizeFeeRecord(data)
+  return row.source_label || ''
 }
 
 async function getFeeRows(filters: {
@@ -737,44 +667,14 @@ function buildReceiptId(skfId: string, feeType: FeeType, month: string, year: nu
   return `SKF-FEE-${year}-${receiptMonthNumber(month)}-${receiptTypeCode(feeType)}-${normaliseSkfId(skfId)}${receiptSourceToken(sourceKey, rowId)}`
 }
 
-function shouldIssueReceiptForFeeType(
-  feeType: FeeType,
-  amount?: number,
-  skfId?: string,
-  month?: string,
-  year?: number,
-  options?: {
-    status?: FeeStatus | null
-    sourceKey?: string | null
-    metadata?: Record<string, unknown> | null
-  }
-) {
-  if (feeType === 'credit_adjustment' || feeType === 'belt_exam') return false
-  if (
-    feeType === 'monthly' &&
-    skfId &&
-    month &&
-    year &&
-    (() => {
-      const override = temporaryMonthlyFeeOverride(skfId, feeType, month, year, {
-        status: options?.status,
-        sourceKey: options?.sourceKey,
-        metadata: options?.metadata,
-      })
-      return override && normalizeAmount(amount) === override.amount
-    })()
-  ) {
-    return false
-  }
-  return true
+function shouldIssueReceiptForFeeType(feeType: FeeType) {
+  return feeType !== "credit_adjustment" && feeType !== "belt_exam"
 }
 
 function receiptIdForPaidFee(row: FeeRecord, skfId = row.skf_id, feeType: FeeType = row.fee_type, month = row.month, year = row.year) {
-  if (!shouldIssueReceiptForFeeType(feeType, normalizeAmount(row.amount), skfId, month, year, {
-    status: row.status,
-    sourceKey: row.source_key,
-    metadata: row.metadata,
-  })) return null
+  if (row.receipt_id) return row.receipt_id
+  if (suppressHistoricalMonthlyReceipt(row)) return null
+  if (!shouldIssueReceiptForFeeType(feeType)) return null
   return row.receipt_id || buildReceiptId(skfId, feeType, month, year, row.source_key, row.id)
 }
 
@@ -785,11 +685,8 @@ async function ensureReceiptForPaidRow(input: {
 }) {
   if (
     input.row.status !== 'paid' ||
-    !shouldIssueReceiptForFeeType(input.row.fee_type, input.row.amount, input.row.skf_id, input.row.month, input.row.year, {
-      status: input.row.status,
-      sourceKey: input.row.source_key,
-      metadata: input.row.metadata,
-    })
+    (suppressHistoricalMonthlyReceipt(input.row) && !input.row.receipt_id) ||
+    !shouldIssueReceiptForFeeType(input.row.fee_type)
   ) {
     return null
   }
@@ -1908,15 +1805,7 @@ export class FeeOperationsService {
           0,
           trainingMonthCount(athlete.joinDate, experienceEndYear, experienceEndMonth) - knownBreakMonths
         )
-        let baseAmount = row?.amount ?? normalizeAmount(athlete.monthlyFee)
-
-        const mIndex = MONTHS.indexOf(targetMonth)
-        const monthlyOverride = temporaryMonthlyFeeOverride(skfId, 'monthly', targetMonth, targetYear, row
-          ? { status: row.status, sourceKey: row.source_key, metadata: row.metadata }
-          : undefined)
-        if (monthlyOverride) {
-          baseAmount = monthlyOverride.amount
-        }
+        const baseAmount = row?.amount ?? normalizeAmount(athlete.monthlyFee)
 
         const creditApplied = creditBySkfId.get(skfId) || 0
         const amount = Math.max(0, baseAmount - creditApplied)
@@ -1959,7 +1848,6 @@ export class FeeOperationsService {
           trainingMonths,
           trainingExperience: formatTrainingExperience(trainingMonths),
           health: buildFeeHealth(history, targetMonth),
-          isExamInstallment: Boolean(monthlyOverride) && mIndex >= 0
         }
       })
       .filter((student) => {
@@ -2510,7 +2398,7 @@ export class FeeOperationsService {
     )
 
     const paidWithoutReceipts = paidRows
-      .filter((row) => row.fee_type !== 'credit_adjustment')
+      .filter((row) => row.fee_type !== 'credit_adjustment' && !suppressHistoricalMonthlyReceipt(row))
       .filter((row) => !String(row.receipt_id || '').trim())
       .map((row) => ({ row, athlete: athleteBySkfId.get(row.skf_id) }))
       .filter(({ athlete }) => canSeeBranch(session, athlete?.branchName))
@@ -2938,17 +2826,12 @@ export class FeeOperationsService {
       const resumeManualEdit = resumeRow?.metadata?.manualFeeEdit as Record<string, unknown> | undefined
       const requestedFee = normalizeAmount(input.monthlyFee)
       const resumeManualEditAmount = resumeManualEdit ? normalizeAmount(resumeManualEdit.amount) : 0
-      const resumeOverride = temporaryMonthlyFeeOverride(skfId, 'monthly', month, targetYear, {
-        status: resumeRow?.status,
-        sourceKey: resumeRow?.source_key,
-        metadata: resumeRow?.metadata,
-      })
-      // Month-specific manual edits and temporary overrides must never become the base fee.
+      // Month-specific manual edits must never become the base fee.
       const monthlyFee = resolveResumeBaseFee({
         requestedFee,
         existingFee,
         manualEditAmount: resumeManualEditAmount,
-        overrideAmount: resumeOverride ? normalizeAmount(resumeOverride.amount) : null,
+        overrideAmount: isHistoricalInstallment(resumeRow) ? resumeRow?.amount : null,
       })
       const reason = input.reason || 'Student resumed billing; fee tracking restarted from selected month.'
 
@@ -2973,6 +2856,7 @@ export class FeeOperationsService {
       const monthlyRows = await getFeeRows({ skfId, feeType: 'monthly' })
       const rowsToResume = monthlyRows.filter((row) =>
         ['break', 'waived'].includes(row.status) &&
+        !isHistoricalInstallment(row) &&
         periodValue(row.year, row.month) >= resumeValue
       )
 
@@ -3335,7 +3219,7 @@ export class FeeOperationsService {
       ])
       const athleteBySkfId = new Map(athletes.map((athlete) => [normaliseSkfId(String(athlete.skfId || '')), athlete]))
       const targets = paidRows
-        .filter((row) => row.fee_type !== 'credit_adjustment')
+        .filter((row) => row.fee_type !== 'credit_adjustment' && !suppressHistoricalMonthlyReceipt(row))
         .filter((row) => !String(row.receipt_id || '').trim())
         .map((row) => ({ row, athlete: athleteBySkfId.get(row.skf_id) }))
         .filter(({ athlete }) => canSeeBranch(session, athlete?.branchName))
@@ -3704,10 +3588,7 @@ export class FeeOperationsService {
     })
     const existingCreditAmount = existingCreditRows.reduce((sum, row) => sum + normalizeAmount(row.amount), 0)
     const targetRows = await getFeeRows({ skfId: normalizedSkfId, feeType, month, year })
-    let targetRow = targetRows[0]
-    if (targetRow) {
-      targetRow = await alignFeeRecordAmountWithTemporaryOverride(targetRow)
-    }
+    const targetRow = targetRows[0]
     const targetAmount = targetRow ? effectiveFeeRecordAmount(targetRow) : normalizeAmount(athlete.monthlyFee)
     const remainingDue = Math.max(0, targetAmount - existingCreditAmount)
 
@@ -3765,21 +3646,14 @@ export class FeeOperationsService {
       throw new ValidationError({ fee: ['This fee is already marked paid.'] })
     }
 
-    let row = existingRow || await ensureFeeRecord({
+    const row = existingRow || await ensureFeeRecord({
       skfId: normalizedSkfId,
       feeType,
       month,
       year: input.year,
       amount: input.amount || normalizeAmount(athlete.monthlyFee),
     })
-    row = await alignFeeRecordAmountWithTemporaryOverride(row)
-    const paymentAmount = temporaryMonthlyFeeOverride(normalizedSkfId, feeType, month, input.year, {
-      status: row.status,
-      sourceKey: row.source_key,
-      metadata: row.metadata,
-    })
-      ? effectiveFeeRecordAmount(row)
-      : normalizeAmount(input.amount)
+    const paymentAmount = normalizeAmount(input.amount)
     const { data: replacedProofs, error: replacedProofsError } = await supabaseAdmin
       .from('fee_payment_proofs')
       .select('id, proof_path')
@@ -4066,7 +3940,7 @@ export class FeeOperationsService {
     const [loadedRow] = await getFeeRows({ skfId: proof.skf_id })
       .then((rows) => rows.filter((candidate) => candidate.id === proof.fee_record_id))
     if (!loadedRow) throw new NotFoundError('Fee record')
-    const row = await alignFeeRecordAmountWithTemporaryOverride(loadedRow)
+    const row = loadedRow
     if (String(row.metadata?.latestProofId || '') && String(row.metadata.latestProofId) !== proofId) {
       throw new ValidationError({ proof: ['A newer payment proof was submitted for this fee.'] })
     }

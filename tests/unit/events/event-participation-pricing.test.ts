@@ -100,11 +100,6 @@ vi.mock('@/lib/server/repositories/events-live', () => ({
   getEventByIdAdminLive: vi.fn(async () => h.event),
 }))
 
-vi.mock('@/lib/server/repositories/blackbelt-live', () => ({
-  getActiveBBProgram: vi.fn(async () => null),
-  getAllBBCandidates: vi.fn(async () => []),
-}))
-
 vi.mock('@/lib/server/profile-photos', () => ({
   resolveServerAthleteProfilePhoto: vi.fn(() => ''),
 }))

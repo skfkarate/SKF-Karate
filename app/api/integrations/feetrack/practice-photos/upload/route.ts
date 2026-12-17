@@ -3,6 +3,7 @@ import { revalidatePath } from 'next/cache'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
 import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
+import { optimizeImage } from '@/lib/server/image-optimization'
 import { createPracticePhoto } from '@/lib/server/repositories/portal-content-live'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import { AppError, AuthenticationError, AuthorizationError, ValidationError } from '@/src/server/lib/errors'
@@ -48,11 +49,11 @@ export async function POST(request: Request) {
     if (!folderId) throw new ValidationError({ folder: ['Choose a practice folder for this photo.'] })
     if (!(file instanceof File) || !file.size) throw new ValidationError({ photo: ['Upload a JPG, PNG, or WebP photo.'] })
     if (file.size > MAX_PHOTO_BYTES) throw new AppError('REQUEST_TOO_LARGE', 'Practice photo exceeds 8 MB.', 413)
-    const extension = IMAGE_EXTENSIONS.get(file.type)
-    if (!extension) throw new ValidationError({ photo: ['Upload a JPG, PNG, or WebP photo.'] })
+    if (!IMAGE_EXTENSIONS.get(file.type)) throw new ValidationError({ photo: ['Upload a JPG, PNG, or WebP photo.'] })
 
-    const storagePath = `${folderId}/${Date.now()}-${slugify(title)}.${extension}`
-    const { error: uploadError } = await supabaseAdmin.storage.from(PRACTICE_BUCKET).upload(storagePath, Buffer.from(await file.arrayBuffer()), { contentType: file.type, upsert: false })
+    const optimized = await optimizeImage(Buffer.from(await file.arrayBuffer()), 'practice')
+    const storagePath = `${folderId}/${Date.now()}-${slugify(title)}.${optimized.extension}`
+    const { error: uploadError } = await supabaseAdmin.storage.from(PRACTICE_BUCKET).upload(storagePath, optimized.buffer, { contentType: optimized.contentType, upsert: false })
     if (uploadError) throw new AppError('EXTERNAL_SERVICE_ERROR', uploadError.message || 'Unable to upload practice photo.', 503)
 
     try {
@@ -70,7 +71,8 @@ export async function POST(request: Request) {
       revalidatePath('/portal/videos')
       return json({ success: true, data: { photo } })
     } catch (error) {
-      await supabaseAdmin.storage.from(PRACTICE_BUCKET).remove([storagePath])
+      // Keep the newly written object for reference-aware dry-run cleanup.
+      // A failed metadata write must never trigger an automatic deletion.
       throw error
     }
   } catch (error) {

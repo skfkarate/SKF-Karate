@@ -23,16 +23,6 @@ const MONTHS = [
 ]
 
 const MONTH_COLUMNS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const BLACK_BELT_INSTALLMENT_SOURCE = 'black_belt_exam_installment_2026'
-const BLACK_BELT_INSTALLMENT_LABEL = 'Black Belt Exam Installment'
-const BLACK_BELT_INSTALLMENT_AMOUNT = 2000
-const BLACK_BELT_INSTALLMENT_IDS = new Set([
-  'SKF20HE001',
-  'SKF20HE002',
-  'SKF20HE003',
-  'SKF21HE001',
-  'SKF21HE003',
-])
 
 const BRANCHES = [
   {
@@ -415,21 +405,15 @@ async function migrateFees(supabase, sheets, studentsBySkfId) {
         const status = feeStatus(cell(row, 4 + index))
         const paid = status === 'paid'
         const id = receiptId(skfId, 'monthly', month, year)
-        const isBlackBeltInstallment =
-          year === 2026 &&
-          index >= 5 &&
-          index <= 9 &&
-          BLACK_BELT_INSTALLMENT_IDS.has(skfId)
-        const rowAmount = isBlackBeltInstallment ? BLACK_BELT_INSTALLMENT_AMOUNT : amount
         const feeRow = await upsertFeeRecord(supabase, {
           skf_id: skfId,
           fee_type: 'monthly',
           month,
           year,
-          amount: rowAmount,
+          amount,
           status,
           source_key: '',
-          source_label: isBlackBeltInstallment ? BLACK_BELT_INSTALLMENT_LABEL : null,
+          source_label: null,
           paid_date: paid ? new Date(Date.UTC(year, index, 10)).toISOString() : null,
           receipt_id: paid ? id : null,
           payment_method: paid ? 'Migrated Sheet' : null,
@@ -438,12 +422,6 @@ async function migrateFees(supabase, sheets, studentsBySkfId) {
           metadata: {
             migratedFrom: branch.feesSheet,
             sourceColumn: MONTH_COLUMNS[index],
-            ...(isBlackBeltInstallment
-              ? {
-                  temporaryOverride: BLACK_BELT_INSTALLMENT_SOURCE,
-                  baseMonthlyFee: amount,
-                }
-              : {}),
           },
           updated_at: new Date().toISOString(),
         })

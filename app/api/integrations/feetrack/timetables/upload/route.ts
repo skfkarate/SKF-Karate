@@ -2,6 +2,7 @@ import type { Session } from 'next-auth'
 
 import type { AuthUser } from '@/lib/server/auth/staff'
 import { resolveFeeTrackStaffToken } from '@/lib/server/auth/feetrack-token'
+import { optimizeImage } from '@/lib/server/image-optimization'
 import { ApiError } from '@/lib/server/api'
 import {
   createBranchTimetable,
@@ -181,34 +182,6 @@ async function ensureTimetableBucket() {
   }
 }
 
-async function removeOldTimetableImages(branch: BranchTarget, currentPath: string) {
-  const { data, error } = await supabaseAdmin.storage.from(TIMETABLE_BUCKET).list(branch.slug, {
-    limit: 100,
-  })
-  if (error) {
-    throw new AppError(
-      'EXTERNAL_SERVICE_ERROR',
-      error.message || 'Unable to inspect old timetable images.',
-      503
-    )
-  }
-
-  const oldPaths = (data || [])
-    .filter((entry) => `${branch.slug}/${entry.name}` !== currentPath)
-    .map((entry) => `${branch.slug}/${entry.name}`)
-
-  if (!oldPaths.length) return
-
-  const { error: removeError } = await supabaseAdmin.storage.from(TIMETABLE_BUCKET).remove(oldPaths)
-  if (removeError) {
-    throw new AppError(
-      'EXTERNAL_SERVICE_ERROR',
-      removeError.message || 'Unable to remove old timetable images.',
-      503
-    )
-  }
-}
-
 async function replaceStoredTimetableImage(branch: BranchTarget, file: File) {
   if (!file || file.size === 0) {
     throw new ValidationError({ image: ['Upload a timetable image.'] })
@@ -222,13 +195,13 @@ async function replaceStoredTimetableImage(branch: BranchTarget, file: File) {
   }
 
   await ensureTimetableBucket()
-  const extension = imageExtension(file)
-  const storagePath = `${branch.slug}/current.${extension}`
-  const buffer = Buffer.from(await file.arrayBuffer())
+  imageExtension(file)
+  const optimized = await optimizeImage(Buffer.from(await file.arrayBuffer()), 'timetable')
+  const storagePath = `${branch.slug}/current-${Date.now()}.${optimized.extension}`
 
-  const { error } = await supabaseAdmin.storage.from(TIMETABLE_BUCKET).upload(storagePath, buffer, {
-    contentType: file.type,
-    upsert: true,
+  const { error } = await supabaseAdmin.storage.from(TIMETABLE_BUCKET).upload(storagePath, optimized.buffer, {
+    contentType: optimized.contentType,
+    upsert: false,
   })
   if (error) {
     throw new AppError(
@@ -238,8 +211,8 @@ async function replaceStoredTimetableImage(branch: BranchTarget, file: File) {
     )
   }
 
-  await removeOldTimetableImages(branch, storagePath)
-
+  // Do not delete previous objects here. Reference-aware dry-run cleanup
+  // reports them after the database points at the new immutable path.
   const { data } = supabaseAdmin.storage.from(TIMETABLE_BUCKET).getPublicUrl(storagePath)
   return `${data.publicUrl}?v=${Date.now()}`
 }

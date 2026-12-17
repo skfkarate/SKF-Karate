@@ -71,9 +71,9 @@ export const PORTAL_NAV_ITEMS = [
   { href: '/portal/dashboard', label: 'Identity', iconName: 'UserCircle' },
   { href: '/portal/journey', label: 'Journey', iconName: 'Map' },
   { href: '/portal/credits', label: 'Credits', iconName: 'Award' },
+  { href: '/portal/certificates', label: 'Certificates', iconName: 'ShieldCheck' },
   { href: '/portal/fees', label: 'Fees', iconName: 'CreditCard' },
   { href: '/portal/events', label: 'Events', iconName: 'Flag' },
   { href: '/portal/videos', label: 'Home Practice', iconName: 'PlayCircle' },
   { href: '/portal/timetable', label: 'Timetable', iconName: 'Calendar' },
-  { href: '/portal/blackbelt', label: 'Black Belt', iconName: 'Trophy' },
 ] as const

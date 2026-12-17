@@ -11,6 +11,7 @@ export const GET = withRoute(
     auth: { type: 'portal', roles: ['student'] },
     querySchema: publicCertificatesQuerySchema,
     rateLimit: { tier: 'certificateLookup' },
+    cacheControl: 'private, no-store',
   },
   async ({ portalSession, query }) => {
   if (!isCertificatesEnabled()) {
@@ -25,7 +26,7 @@ export const GET = withRoute(
 
     const { data: enrollments, error } = await supabaseAdmin
       .from('enrollments')
-      .select('id, skf_id, programs(name, type), belt_level, completion_date, issuer_name, certificate_unlocked, certificates(certificate_number, verification_code, certificate_type, status)')
+      .select('id, skf_id, programs(name, type), belt_level, completion_date, issuer_name, certificate_unlocked, certificates(certificate_number, certificate_type, status)')
       .eq('skf_id', skfId)
       .eq('certificate_unlocked', true)
       .eq('status', 'completed')
@@ -46,7 +47,6 @@ export const GET = withRoute(
           enrollmentId: enrollment.id,
           skfId: enrollment.skf_id,
           certificateNumber: certificate?.certificate_number || null,
-          verificationCode: certificate?.verification_code || null,
           certificateType: certificate?.certificate_type || null,
           programName: program?.name || 'Program',
           programType: program?.type || 'training',
@@ -55,7 +55,7 @@ export const GET = withRoute(
           issuerName: enrollment.issuer_name,
           unlocked: enrollment.certificate_unlocked && isPublicCertificateStatus(certificate?.status),
         }
-      }).filter((certificate) => certificate.verificationCode),
+      }).filter((certificate) => certificate.certificateNumber),
     })
   }
 )

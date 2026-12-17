@@ -1,3 +1,4 @@
+import { suppressHistoricalMonthlyReceipt } from '@/lib/server/historical-fee-policy'
 import { isSupabaseReady, supabaseAdmin } from '@/lib/server/supabase'
 import { normaliseSkfId } from '@/lib/utils/registration'
 import { ExternalServiceError } from '@/src/server/lib/errors'
@@ -42,6 +43,9 @@ export type FeeReceiptDocumentData = {
 }
 
 type FeeRecordLike = {
+  metadata?: Record<string, unknown> | null
+  source_label?: string | null
+  source_type?: string | null
   id: string
   skf_id: string
   fee_type: string
@@ -186,6 +190,7 @@ export class FeeReceiptsService {
 
     const existing = await this.getReceiptById(receiptId)
     if (existing) return existing
+    if (suppressHistoricalMonthlyReceipt(row)) return null
 
     const themeId = await this.getActiveThemeId()
     const issuedAt = input.issuedAt || row.verified_at || row.paid_date || new Date().toISOString()

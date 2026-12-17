@@ -69,7 +69,6 @@ async function main() {
     'notifications',
     'skf_shop_orders',
     'auth_sessions',
-    'bb_candidates',
     'student_billing_profiles'
   ]
 

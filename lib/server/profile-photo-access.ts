@@ -1,13 +1,14 @@
 /**
  * Public visibility policy for athlete profile photos.
  *
- * Three independent conditions must ALL hold before a photo may be served
+ * Two independent conditions must ALL hold before a photo may be served
  * without authentication:
- *   1. the athlete profile is public,
- *   2. the athlete account is active,
- *   3. the athlete has explicitly given photo consent.
+ *   1. the athlete profile is explicitly approved as public,
+ *   2. the athlete has explicitly given photo consent.
  *
- * A public profile does NOT imply consent to publish a photograph. When consent
+ * Training status is deliberately not a condition. Discontinuing training
+ * must not hide an approved profile photograph or its history. A public
+ * profile still does NOT imply consent to publish a photograph. When consent
  * is withdrawn, new access is refused immediately and the response is marked
  * non-cacheable so a browser or intermediary cannot keep serving an older copy.
  */
@@ -23,12 +24,7 @@ export type ProfilePhotoVisibilityInput = {
 export function isProfilePhotoPubliclyVisible(
   athlete: ProfilePhotoVisibilityInput | null | undefined
 ): boolean {
-  return Boolean(
-    athlete
-    && athlete.isPublic === true
-    && athlete.status === 'active'
-    && athlete.photoConsent === true
-  )
+  return Boolean(athlete && athlete.isPublic === true && athlete.photoConsent === true)
 }
 
 /**
@@ -39,9 +35,8 @@ export function isProfilePhotoPubliclyVisible(
 export function isPhotoConsentWithdrawn(
   athlete: ProfilePhotoVisibilityInput | null | undefined
 ): boolean {
-  if (!athlete) return false
-  if (athlete.photoConsent === true) return false
-  return Boolean(athlete.isPublic === true || athlete.status === 'active')
+  if (!athlete || athlete.isPublic !== true) return false
+  return athlete.photoConsent !== true
 }
 
 /**

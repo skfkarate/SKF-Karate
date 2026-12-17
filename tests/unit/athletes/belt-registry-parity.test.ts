@@ -5,14 +5,15 @@ import { describe, expect, it } from 'vitest'
 
 import { BELTS } from '@/data/constants/belts'
 
-const feetrackRegistryPath = path.resolve(
-  process.cwd(),
-  '..',
-  'SKF-FeeTrack',
-  'src',
-  'lib',
-  'belt-registry.ts'
+// The administration app was renamed from SKF-FeeTrack to Team-SKF. Keep the
+// parity contract against the actual sibling checkout instead of silently
+// skipping when only the new folder name exists.
+const feetrackRegistryCandidates = ['Team-SKF', 'SKF-FeeTrack'].map((folder) =>
+  path.resolve(process.cwd(), '..', folder, 'src', 'lib', 'belt-registry.ts')
 )
+const feetrackRegistryPath =
+  feetrackRegistryCandidates.find((candidate) => existsSync(candidate)) ||
+  feetrackRegistryCandidates[0]
 const registryExists = existsSync(feetrackRegistryPath)
 
 type RegistryEntry = { key: string; label: string; kyuOrDan: string; order: number }

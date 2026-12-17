@@ -1,3 +1,4 @@
+import { canonicalDanQualification, DAN_QUALIFICATIONS } from '@/lib/grading/qualifications'
 import { getBelt, getBeltOrder } from '@/data/constants/belts'
 import { EVENT_TYPE_LABELS, isBeltExamType } from '@/lib/types/event'
 import {
@@ -148,7 +149,7 @@ function formatAgeGroup(ageGroup: string) {
 }
 
 function formatBeltLabel(belt: string) {
-  return getBelt(belt || 'white')?.label || formatTitleCase(belt)
+  return canonicalDanQualification(belt) || getBelt(belt || 'white')?.label || formatTitleCase(belt)
 }
 
 function slugify(value: string) {
@@ -397,8 +398,10 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
   const pointsAwarded = getPointsForEventOutcome(event, resultValue)
   const achievements: AthleteAchievement[] = []
 
+  // Absence remains an examination record, never a failed grading achievement.
+  if (event.type === 'grading' && resultValue === 'absent') return []
   if (event.type === 'grading') {
-    const beltAwarded = String(result.beltAwarded || result.promotion || '').toLowerCase()
+    const beltAwarded = canonicalDanQualification(result.beltAwarded || result.promotion) || String(result.beltAwarded || result.promotion || '').toLowerCase()
     const isPass = resultValue === 'pass' && beltAwarded
     const promotionLabel = getPromotionLabel(result)
     const promotionBonus = getPromotionBonus(result)
@@ -452,7 +455,7 @@ function buildStandaloneEventAchievements(event: EventRecord, result: EventResul
           }
     )
   } else if (isBeltExamType(event.type ?? '')) {
-    const beltAwarded = String(result.beltAwarded || result.promotion || '').toLowerCase()
+    const beltAwarded = canonicalDanQualification(result.beltAwarded || result.promotion) || String(result.beltAwarded || result.promotion || '').toLowerCase()
     const isPass = resultValue === 'pass'
     const promotionLabel = getPromotionLabel(result)
     const promotionBonus = getPromotionBonus(result)
@@ -577,7 +580,8 @@ function deriveCurrentBelt(athlete: AthleteRecord, achievements: AthleteAchievem
       achievement.beltEarned
     )
   ).sort((a, b) => {
-    const beltDiff = getBeltOrder(b.beltEarned || '') - getBeltOrder(a.beltEarned || '')
+    const rank = (value: string) => DAN_QUALIFICATIONS.find((g) => g.key === canonicalDanQualification(value))?.order ?? getBeltOrder(value)
+    const beltDiff = rank(b.beltEarned || '') - rank(a.beltEarned || '')
     if (beltDiff !== 0) return beltDiff
     return new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()
   })[0]

@@ -1,5 +1,8 @@
+import { canonicalDanQualification } from '@/lib/grading/qualifications'
+import { isCertificatesEnabled } from '@/lib/server/feature-flags'
+import { listEventCertificates } from '@/lib/certificates/CertificateWorkflow'
 import { canonicalBranchSlug } from '@/data/constants/branches'
-import { assertCandidateOperator, canAccessCandidateBranch, validateCandidatePatch } from '@/lib/server/auth/feetrack-candidate-access'
+import { canAccessBranchForScope } from '@/lib/server/auth/branch-scope'
 import { assertFeeTrackActionAccess } from '@/lib/server/auth/feetrack-action-access'
 import type { Session } from 'next-auth'
 import { revalidatePath, revalidateTag } from 'next/cache'
@@ -101,10 +104,7 @@ import {
   setPublicationQualificationApplyState,
 } from '@/lib/server/repositories/publication-transactions'
 import {
-  assignEventCertificateNumbers,
   prepareEventCertificates,
-  publishEventCertificates,
-  type CertificateNumberAssignment,
 } from '@/lib/certificates/CertificateWorkflow'
 import { resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import {
@@ -113,10 +113,6 @@ import {
   revalidatePortalSitePaths,
   revalidateTournamentSitePaths,
 } from '@/lib/server/revalidation'
-import {
-  getAllBBCandidatesAcrossPrograms,
-  updateBBCandidateAdmin,
-} from '@/lib/server/repositories/blackbelt-live'
 import {
   validateEventPayload,
   validateTournamentPayload,
@@ -217,6 +213,7 @@ type FeeTrackAthlete = {
 }
 
 type FeeTrackEventParticipant = {
+  qualificationTarget?: string | null
   id?: string | null
   athleteId?: string | null
   athleteName?: string | null
@@ -487,7 +484,7 @@ function sessionBranchScope(session: FeeTrackSession) {
 }
 
 function canAccessBranch(session: FeeTrackSession, branch?: string | null) {
-  return canAccessCandidateBranch(sessionBranchScope(session), branch ?? undefined)
+  return canAccessBranchForScope(sessionBranchScope(session), branch ?? undefined)
 }
 
 function assertBranchAccess(session: FeeTrackSession, branch?: string | null) {
@@ -541,6 +538,7 @@ function mapAthleteForFeeTrack(athlete: FeeTrackAthlete) {
 
 function mapEventParticipant(participant: FeeTrackEventParticipant) {
   return {
+    qualificationTarget: participant.qualificationTarget,
     id: String(participant.id || ''),
     athleteId: String(participant.athleteId || ''),
     athleteName: String(participant.athleteName || participant.skfId || 'SKF Athlete'),
@@ -598,6 +596,8 @@ function mapEventForFeeTrack(event: FeeTrackEvent) {
     totalParticipants: Number(event.totalParticipants || 0),
     skfParticipants: Number(event.skfParticipants || 0),
     hostingBranch: event.hostingBranch || '',
+    certificateCategory: event.certificateCategory ?? null,
+    qualificationTarget: event.qualificationTarget ?? null,
     isPublished: Boolean(event.isPublished),
     isFeatured: Boolean(event.isFeatured),
     isResultsPublished: Boolean(event.isResultsPublished),
@@ -774,9 +774,7 @@ function mapStudent(
   const pendingFees: Array<Record<string, unknown>> = []
 
   if (row.feeRecordId && isReminderPayableStatus(status) && period) {
-    const label = row.isExamInstallment
-      ? 'Black Belt Exam Installment'
-      : ledgerCategoryLabel('monthly')
+    const label = String(row.sourceLabel || '') || ledgerCategoryLabel('monthly')
     pendingFees.push({
       id: String(row.feeRecordId),
       feeRecordId: String(row.feeRecordId),
@@ -2118,6 +2116,8 @@ async function createEventFromFeeTrack(session: FeeTrackSession, body: ActionBod
         description: source.description,
         coverImageUrl: source.coverImageUrl,
         affiliatedBody: source.affiliatedBody,
+        certificateCategory: source.certificateCategory,
+        qualificationTarget: source.qualificationTarget,
         hostingBranch,
         isPublished,
         isFeatured: Boolean(source.isFeatured),
@@ -2208,6 +2208,8 @@ async function updateEventFromFeeTrack(session: FeeTrackSession, body: ActionBod
         description: source.description ?? event.description,
         coverImageUrl: source.coverImageUrl ?? event.coverImageUrl,
         affiliatedBody: source.affiliatedBody ?? event.affiliatedBody,
+        certificateCategory: source.certificateCategory === undefined ? event.certificateCategory : source.certificateCategory,
+        qualificationTarget: source.qualificationTarget === undefined ? event.qualificationTarget : source.qualificationTarget,
         hostingBranch,
         isPublished,
         isFeatured: source.isFeatured === undefined ? Boolean(event.isFeatured) : Boolean(source.isFeatured),
@@ -2436,7 +2438,15 @@ async function normaliseRegistration(
   event: FeeTrackEvent,
   existing?: FeeTrackEventParticipant
 ) {
+  // Attendance and registration edits cannot transfer a roster place or its
+  // intended qualification to another athlete, even with conflicting inputs.
   const identity = await resolveRegistrationIdentity(session, input, existing, event.date)
+  if ((existing?.skfId && normaliseSkfId(existing.skfId) !== identity.skfId) ||
+      (existing?.athleteId && existing.athleteId !== identity.athleteId) ||
+      (input.skfId && normaliseSkfId(String(input.skfId)) !== identity.skfId) ||
+      (input.athleteId && String(input.athleteId) !== identity.athleteId)) {
+    throw new ValidationError({ registration: ['Student identifiers do not match. Reload the event roster.'] })
+  }
   const categories = Array.isArray(input.categories)
     ? input.categories.map((value) => String(value || '').trim().toLowerCase()).filter(Boolean)
     : existing?.registrationCategories ?? []
@@ -2454,8 +2464,10 @@ async function normaliseRegistration(
   const verifiedWeight = weightVerified === true ? weightCategory : weightCategory
 
   return {
-    participantId: String(input.participantId || input.id || existing?.id || ''),
+    id: existing?.id || `p_${event.id}_${identity.athleteId || identity.skfId}`,
+    participantId: existing?.id || `p_${event.id}_${identity.athleteId || identity.skfId}`,
     ...identity,
+    qualificationTarget: existing?.qualificationTarget,
     // Sponsorship snapshot: the belt the student actually held on the day.
     beltAtEvent: identity.belt,
     // Persist the same registration-prefixed keys the read mappers expose, so
@@ -2648,7 +2660,14 @@ async function assignEventStudent(session: FeeTrackSession, body: ActionBody) {
     throw new ValidationError({ athlete: ['Student is already assigned to this event.'] })
   }
 
+  const danTarget = event.certificateCategory === 'D'
+    ? canonicalDanQualification(event.qualificationTarget || source.qualificationTarget)
+    : null
+  if (event.certificateCategory === 'D' && !danTarget) {
+    throw new ValidationError({ qualificationTarget: ['Choose an explicit Dan target for this candidate.'] })
+  }
   const nextParticipant = {
+    ...(danTarget ? { qualificationTarget: danTarget } : {}),
     id: `p_${event.id}_${athlete.id || athleteSkfId}`,
     athleteId: String(athlete.id || ''),
     athleteName: nameForAthlete(athlete),
@@ -2667,7 +2686,7 @@ async function assignEventStudent(session: FeeTrackSession, body: ActionBody) {
   })
 
   // Auto-generate fees for belt exam / grading events so fees appear without extra steps
-  if (event.type === 'grading' || event.name?.toLowerCase().includes('examination')) {
+  if (event.certificateCategory !== 'D' && (event.type === 'grading' || event.name?.toLowerCase().includes('examination'))) {
     try {
       await EventFeesService.generate(session, { eventId: event.id, overrides: [] })
     } catch {
@@ -2917,7 +2936,14 @@ async function recordGradingAttemptFromFeeTrack(session: FeeTrackSession, body: 
   if (!athlete) throw new NotFoundError('Student')
   assertBranchAccess(session, athlete.branchName)
 
-  const attemptedBelt = String(attempt.attemptedBelt || athlete.currentBelt || '').trim()
+  const candidate = event.participants?.find(person => person.skfId === skfId)
+  const target = event.qualificationTarget || candidate?.qualificationTarget
+  const attemptedBelt = String(attempt.attemptedBelt || (event.certificateCategory === 'D' ? target : athlete.currentBelt) || '').trim()
+  if (event.certificateCategory === 'D' && (!candidate || candidate.registrationWithdrawn || !target ||
+    canonicalDanQualification(attemptedBelt) !== target ||
+    (attempt.awardedBelt && canonicalDanQualification(attempt.awardedBelt) !== target))) {
+    throw new ValidationError({ attemptedBelt: ['Check the registered candidate and intended Dan grade.'] })
+  }
   const awardedBelt = attempt.awardedBelt ? String(attempt.awardedBelt).trim() : ''
   const resultStatus = String(attempt.resultStatus || attempt.result || 'pending').trim().toLowerCase()
   const attemptNumber = Number(attempt.attemptNumber || 1) || 1
@@ -2942,7 +2968,7 @@ async function recordGradingAttemptFromFeeTrack(session: FeeTrackSession, body: 
     attemptedBelt,
     awardedBelt: resultStatus === 'pass' ? awardedBelt || attemptedBelt : awardedBelt || null,
     examinerName: attempt.examinerName ? String(attempt.examinerName) : null,
-    assessmentScore: attempt.assessmentScore === undefined ? null : Number(attempt.assessmentScore),
+    assessmentScore: attempt.assessmentScore == null ? null : Number(attempt.assessmentScore),
     grade: attempt.grade ? String(attempt.grade) : null,
     remarks: attempt.remarks ? String(attempt.remarks) : null,
     resultStatus,
@@ -2990,6 +3016,26 @@ async function recordGradingAttemptFromFeeTrack(session: FeeTrackSession, body: 
  * anything, and an approval is rejected once the assessment revision it was
  * bound to has changed.
  */
+async function reviewPriorQualificationFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  assertEventWrite(session)
+  const skfId = normaliseSkfId(String(body.skfId || ''))
+  const athlete = (await getAllAthletesLive() as FeeTrackAthlete[]).find((a) => normaliseSkfId(String(a.skfId || '')) === skfId)
+  if (!athlete) throw new NotFoundError('Student')
+  assertBranchAccess(session, athlete.branchName)
+  const qualification = canonicalDanQualification(body.qualification) || (body.qualification === 'brown-i' ? 'brown-i' : null)
+  const evidence = String(body.evidenceReference || '').trim()
+  const qualifiedOn = String(body.qualifiedOn || '')
+  if (!qualification || evidence.length < 10 || evidence.length > 1000 || !/^\d{4}-\d{2}-\d{2}$/.test(qualifiedOn)) {
+    throw new ValidationError({ qualification: ['Explicit qualification, qualification date and reviewed source reference are required.'] })
+  }
+  const { data, error } = await supabaseAdmin.rpc('review_prior_grading_qualification', {
+    p_skf_id: skfId, p_qualification: qualification, p_qualified_on: qualifiedOn,
+    p_evidence_reference: evidence, p_actor: session.user.id,
+  })
+  if (error) throw new ApiError(error.code === '42883' || error.code === 'PGRST202' ? 503 : 400, 'Prior qualification review could not be recorded.')
+  return { success: true, data: { reviewId: data, qualificationAwarded: false } }
+}
+
 async function approveGradingPromotionFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
   assertEventWrite(session)
 
@@ -3119,6 +3165,7 @@ async function gradingPromotionStateFromFeeTrack(session: FeeTrackSession, body:
 async function syncEligibleBeltExamParticipants(session: FeeTrackSession, body: ActionBody) {
   assertEventWrite(session)
   const event = await getFeeTrackEvent(session, body.eventId)
+  if (event.certificateCategory === 'D') throw new ValidationError({ eventId: ['Select Dan candidates individually.'] })
   const eligibility = await EventFeesService.eligibleBeltExamRows(session, {
     eventId: event.id,
   })
@@ -3740,17 +3787,6 @@ function revalidateFeeTrackEventPaths(event: FeeTrackEvent) {
   }
 }
 
-async function eventForCertificateWorkflow(session: FeeTrackSession, body: ActionBody) {
-  const event = await getFeeTrackEvent(session, body.eventId || body.id)
-  const results = Array.isArray(body.results) ? body.results as FeeTrackEventResult[] : null
-
-  if (!results) return event
-
-  const updated = await updateEventResultsRecord(event, results)
-  revalidateFeeTrackEventPaths(updated)
-  return updated
-}
-
 function participantCertificateResults(
   event: FeeTrackEvent,
   promotions = new Map<string, string>()
@@ -3778,76 +3814,22 @@ function participantCertificateResults(
   })
 }
 
-function certificateResultsForQrWorkflow(event: FeeTrackEvent, body: ActionBody): FeeTrackEventResult[] {
-  if (Array.isArray(body.results)) return body.results as FeeTrackEventResult[]
-  if (Array.isArray(event.results) && event.results.length > 0) return event.results
-  if (body.fromParticipants === false) return []
-  return participantCertificateResults(event, promotedBeltAssignmentsFromBody(body))
-}
-
-function certificateNumberAssignmentsFromBody(body: ActionBody): CertificateNumberAssignment[] {
-  const source = body.certificateNumbers || body.certificateNumberAssignments || body.certificateAssignments
-
-  if (Array.isArray(source)) {
-    return source.flatMap((item) => {
-      if (!item || typeof item !== 'object') return []
-      const entry = item as Record<string, unknown>
-      return [{
-        skfId: String(entry.skfId || entry.studentId || ''),
-        certificateNumber: String(entry.certificateNumber || entry.number || ''),
-      }]
-    })
-  }
-
-  if (source && typeof source === 'object') {
-    return Object.entries(source as Record<string, unknown>).map(([skfId, certificateNumber]) => ({
-      skfId,
-      certificateNumber: String(certificateNumber || ''),
-    }))
-  }
-
-  return []
-}
-
 async function prepareEventCertificateQrsFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
   assertEventWrite(session)
+  if (!isCertificatesEnabled()) throw new AppError('CERTIFICATES_DISABLED','Certificate document workflows are disabled.',503)
+  if (body.publish === true || body.issue === true || body.publishNow === true) throw new ValidationError({ publish: ['QR reservation cannot issue or award a qualification. Use separate issuance review.'] })
+  if (body.certificateNumbers || body.certificateNumberAssignments || body.certificateAssignments) throw new ValidationError({ certificateNumbers: ['Existing registration identities cannot be changed.'] })
   const event = await getFeeTrackEvent(session, body.eventId || body.id)
-  const results = certificateResultsForQrWorkflow(event, body)
+  const selected = Array.isArray(body.selectedSkfIds) ? body.selectedSkfIds.map(String) : []
+  const principal = { kind:'staff' as const,id:session.user.id,role:session.user.role,branchScope:session.user.branchScope||'' }
+  const certificateSummary = await prepareEventCertificates(event,selected,principal,body.allocationApproved === true)
+  return { success:true,data:{event:mapEventForFeeTrack(event),certificateSummary} }
+}
 
-  if (results.length === 0) {
-    throw new ValidationError({
-      results: ['Add event results or keep event participants assigned before generating certificate QR codes.'],
-    })
-  }
-
-  let certificateSummary = await prepareEventCertificates(event, results)
-  const assignments = certificateNumberAssignmentsFromBody(body)
-  if (assignments.length > 0) {
-    certificateSummary = await assignEventCertificateNumbers(event, assignments)
-  }
-
-  if (body.publish === true || body.issue === true || body.publishNow === true) {
-    certificateSummary = await publishEventCertificates({
-      event,
-      results,
-      publishedBy: session.user.name || session.user.id || 'FeeTrack',
-    })
-  }
-
-  for (const certificate of certificateSummary.certificates) {
-    revalidateAthleteSitePaths(certificate.skfId)
-  }
-  revalidateFeeTrackEventPaths(event)
-  revalidatePath('/verify')
-  revalidateTag('certificates', 'max')
-
-  return {
-    success: true,
-    data: {
-      event: mapEventForFeeTrack(event),
-      certificateSummary,
-    },
-  }
+async function getEventCertificatesFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
+  const event = await getFeeTrackEvent(session, body.eventId || body.id)
+  const principal = { kind:'staff' as const,id:session.user.id,role:session.user.role,branchScope:session.user.branchScope||'' }
+  return {success:true,data:{event:mapEventForFeeTrack(event),certificateSummary:await listEventCertificates(event,principal)}}
 }
 
 function isBeltExaminationEvent(event: FeeTrackEvent): boolean {
@@ -3953,29 +3935,8 @@ async function finalizeEventWorkflowFromFeeTrack(session: FeeTrackSession, body:
   })
 }
 
-async function publishEventCertificatesFromFeeTrack(session: FeeTrackSession, body: ActionBody) {
-  assertEventWrite(session)
-  const event = await eventForCertificateWorkflow(session, body)
-  const certificateSummary = await publishEventCertificates({
-    event,
-    results: Array.isArray(event.results) ? event.results : [],
-    publishedBy: session.user.name || session.user.id || 'FeeTrack',
-  })
-
-  for (const certificate of certificateSummary.certificates) {
-    revalidateAthleteSitePaths(certificate.skfId)
-  }
-  revalidateFeeTrackEventPaths(event)
-  revalidatePath('/verify')
-  revalidateTag('certificates', 'max')
-
-  return {
-    success: true,
-    data: {
-      event: mapEventForFeeTrack(event),
-      certificateSummary,
-    },
-  }
+async function publishEventCertificatesFromFeeTrack(_session: FeeTrackSession, _body: ActionBody) {
+  throw new AppError('ISSUANCE_REVIEW_REQUIRED','Use the certificate review and finalize workflow. Bulk publication without frozen evidence is disabled.',409)
 }
 
 async function getEventCollections(session: FeeTrackSession, body: ActionBody) {
@@ -4392,6 +4353,8 @@ async function handleAction(body: ActionBody) {
       return listGradingAttemptsFromFeeTrack(session, body)
     case 'record_grading_attempt':
       return recordGradingAttemptFromFeeTrack(session, body)
+    case 'review_prior_qualification':
+      return reviewPriorQualificationFromFeeTrack(session, body)
     case 'approve_grading_promotion':
       return approveGradingPromotionFromFeeTrack(session, body)
     case 'get_grading_promotion_state':
@@ -4427,36 +4390,6 @@ async function handleAction(body: ActionBody) {
         throw new ValidationError({ year: ['Year and month are required'] })
       }
       return { success: true, data: await FeeOperationsService.setExamMonth(session, body.year, body.month) }
-    case 'get_bb_candidates': {
-      assertCandidateOperator(session.user.role)
-      const candidates = await getAllBBCandidatesAcrossPrograms()
-      const scope = sessionBranchScope(session)
-      if (isExplicitGlobalScope(scope)) return { success: true, data: candidates }
-      const athletes = await getAllAthletesLive()
-      const branches = new Map(athletes.map(athlete => [athlete.skfId, athlete.branchName]))
-      return { success: true, data: candidates.filter(candidate => canAccessCandidateBranch(scope, branches.get(candidate.skf_id))) }
-    }
-    case 'update_bb_candidate': {
-      assertCandidateOperator(session.user.role)
-      const candidateId = String(body.candidateId || '')
-      const updates = body.updates as Record<string, unknown>
-      if (!candidateId || !updates || typeof updates !== 'object') {
-        throw new ValidationError({ candidateId: ['Candidate ID and updates object are required'] })
-      }
-      const safeUpdates = validateCandidatePatch(updates)
-      const candidate = (await getAllBBCandidatesAcrossPrograms()).find(row => row.id === candidateId)
-      if (!candidate) throw new NotFoundError('Candidate')
-      const scope = sessionBranchScope(session)
-      if (!isExplicitGlobalScope(scope)) {
-        const athlete = (await getAllAthletesLive()).find(row => row.skfId === candidate.skf_id)
-        if (!canAccessCandidateBranch(scope, athlete?.branchName)) throw new AuthorizationError('This candidate is outside your branch scope.')
-      }
-      const updated = await updateBBCandidateAdmin(candidateId, safeUpdates)
-      if (!updated) {
-        throw new AppError('UPDATE_FAILED', 'Failed to update candidate', 500)
-      }
-      return { success: true, data: updated }
-    }
     case 'add_student':
       throw new ValidationError({
         student: ['Enroll students by reviewing and approving an admission application.'],
@@ -4539,6 +4472,9 @@ async function handleAction(body: ActionBody) {
     case 'finalize_event_results':
     case 'publish_event_workflow':
       return finalizeEventWorkflowFromFeeTrack(session, body)
+    case 'get_event_certificates':
+      return getEventCertificatesFromFeeTrack(session, body)
+    case 'prepare_event_certificates':
     case 'prepare_event_certificate_qrs':
     case 'generate_event_certificate_qrs':
       return prepareEventCertificateQrsFromFeeTrack(session, body)

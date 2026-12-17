@@ -1,3 +1,4 @@
+import { canonicalDanQualification } from '@/lib/grading/qualifications'
 /**
  * Authoritative grading-attempt history.
  *
@@ -179,13 +180,13 @@ export async function recordGradingAttempt(input: RecordAttemptInput): Promise<R
   const { data, error } = await supabaseAdmin.rpc('record_grading_attempt', {
     p_attempt_key: attemptKey,
     p_skf_id: normaliseSkfId(String(input.skfId)).toUpperCase(),
-    p_attempted_belt: String(input.attemptedBelt).trim(),
+    p_attempted_belt: canonicalDanQualification(input.attemptedBelt) || String(input.attemptedBelt).trim(),
     p_result_status: String(input.resultStatus),
     p_event_id: input.eventId ?? null,
     p_event_name: input.eventName ?? '',
     p_exam_date: input.examDate,
-    p_previous_belt: input.previousBelt ?? null,
-    p_awarded_belt: input.awardedBelt ?? null,
+    p_previous_belt: canonicalDanQualification(input.previousBelt) || input.previousBelt || null,
+    p_awarded_belt: canonicalDanQualification(input.awardedBelt) || input.awardedBelt || null,
     p_examiner_name: input.examinerName ?? null,
     p_assessment_score: input.assessmentScore ?? null,
     p_grade: input.grade ?? null,

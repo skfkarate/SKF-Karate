@@ -10,6 +10,7 @@
  */
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { PUBLIC_FALLBACK_PHOTO_CACHE } from '@/lib/server/profile-photo-access'
 
 // Environment validation runs when the route's logger module is first imported.
 // Set a contract-valid key before any import is evaluated.
@@ -104,7 +105,12 @@ vi.mock('@/src/server/services/fee-operations.service', () => ({
 
 const SKF_ID = 'SKF26PH001'
 const OTHER_SKF_ID = 'SKF26PH002'
-const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])
+// A real 1x1 PNG. The upload pipeline decodes and re-encodes every photo, so a
+// fake signature-only buffer is rejected by Sharp before storage.
+const PNG_BYTES = new Uint8Array(Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64'
+))
 
 function athlete(overrides: Record<string, unknown> = {}) {
   return {
@@ -181,25 +187,26 @@ describe('C4 profile-photo upload and delivery', () => {
     const uploadBody = await upload.json()
 
     expect(upload.status).toBe(200)
-    expect(uploadBody).toMatchObject({
-      success: true,
-      data: {
-        skfId: SKF_ID,
-        photoUrl: `${SKF_ID}/${SKF_ID}.png`,
-        storagePath: `${SKF_ID}/${SKF_ID}.png`,
-      },
-    })
+    const uploadedPath = uploadBody.data.storagePath as string
+    // A replacement writes a new immutable, content-addressed object. It never
+    // overwrites the previous object in place.
+    expect(uploadBody.data.skfId).toBe(SKF_ID)
+    expect(uploadBody.data.photoUrl).toBe(uploadedPath)
+    expect(uploadedPath).toMatch(new RegExp(`^${SKF_ID}/${SKF_ID}-\\d+-[a-f0-9]{16}\\.webp$`))
+    expect(uploadBody.data.storagePath).toBe(uploadedPath)
     expect(mocks.storage.createBucket).toHaveBeenCalledWith('athlete-profile-photos', expect.objectContaining({
       public: false,
       fileSizeLimit: 8 * 1024 * 1024,
     }))
     expect(mocks.storage.upload).toHaveBeenCalledWith(
-      `${SKF_ID}/${SKF_ID}.png`,
-      Buffer.from(PNG_BYTES),
-      expect.objectContaining({ contentType: 'image/png', upsert: true })
+      uploadedPath,
+      expect.any(Buffer),
+      expect.objectContaining({ contentType: 'image/webp', upsert: false })
     )
-    expect(mocks.storage.remove).toHaveBeenCalledWith([`${SKF_ID}/old.png`])
-    expect(mocks.updatePhoto).toHaveBeenCalledWith('ath_photo_1', `${SKF_ID}/${SKF_ID}.png`)
+    // Existing objects are retained for reference safety; orphan cleanup is a
+    // separate read-only reconciliation job.
+    expect(mocks.storage.remove).not.toHaveBeenCalled()
+    expect(mocks.updatePhoto).toHaveBeenCalledWith('ath_photo_1', uploadedPath)
     // No public URL is stored or returned.
     expect(uploadBody.data.photoUrl).not.toMatch(/^https?:\/\//)
 
@@ -207,11 +214,13 @@ describe('C4 profile-photo upload and delivery', () => {
     const delivered = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
 
     expect(delivered.status).toBe(200)
-    expect(delivered.headers.get('content-type')).toBe('image/png')
+    expect(delivered.headers.get('content-type')).toBe('image/webp')
     expect(delivered.headers.get('cache-control')).toBe('private, no-store, must-revalidate')
     expect(delivered.headers.get('x-content-type-options')).toBe('nosniff')
-    expect(new Uint8Array(await delivered.arrayBuffer())).toEqual(PNG_BYTES)
-    expect(mocks.storage.download).toHaveBeenCalledWith(`${SKF_ID}/${SKF_ID}.png`)
+    const deliveredBytes = new Uint8Array(await delivered.arrayBuffer())
+    expect(deliveredBytes).toEqual(new Uint8Array(mocks.objects.get(uploadedPath)!.bytes))
+    expect(deliveredBytes).not.toEqual(PNG_BYTES)
+    expect(mocks.storage.download).toHaveBeenCalledWith(uploadedPath)
   })
 
   it('denies public delivery when consent is absent or withdrawn and never reads storage', async () => {
@@ -236,7 +245,9 @@ describe('C4 profile-photo upload and delivery', () => {
 
     const hidden = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
     expect(hidden.status).toBe(404)
-    expect(hidden.headers.get('cache-control')).toBe('private, no-store, must-revalidate')
+    // A hidden profile with no public photo carries a non-cacheable 404 so the
+    // response cannot confirm the athlete exists.
+    expect(hidden.headers.get('cache-control')).toBe('no-store')
     expect(mocks.storage.download).not.toHaveBeenCalled()
 
     mocks.portal = { session: { skfId: SKF_ID } }
@@ -247,12 +258,38 @@ describe('C4 profile-photo upload and delivery', () => {
     mocks.portal = { session: { skfId: OTHER_SKF_ID } }
     const cross = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
     expect(cross.status).toBe(404)
-    expect(cross.headers.get('cache-control')).toBe('private, no-store, must-revalidate')
+    expect(cross.headers.get('cache-control')).toBe('no-store')
 
     mocks.portal = null
     mocks.athlete = athlete({ status: 'inactive', photoConsent: false, photoUrl: `${SKF_ID}/${SKF_ID}.png` })
     const inactive = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
     expect(inactive.status).toBe(404)
+    expect(inactive.headers.get('cache-control')).toBe('private, no-store, must-revalidate')
+  })
+
+  it('keeps an approved, consented photo after discontinuation and withdraws it immediately on consent withdrawal', async () => {
+    mocks.athlete = athlete({ status: 'discontinued', photoConsent: true, photoUrl: `${SKF_ID}/${SKF_ID}.webp` })
+    const stored = new Uint8Array(Buffer.from('synthetic-webp-bytes'))
+    mocks.storage.download.mockResolvedValueOnce({
+      data: { type: 'image/webp', arrayBuffer: async () => stored.buffer.slice(0) },
+      error: null,
+    })
+
+    const { GET } = await import('@/app/api/profile-photos/[skfId]/route')
+    const discontinued = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
+    expect(discontinued.status).toBe(200)
+    expect(discontinued.headers.get('content-type')).toBe('image/webp')
+    expect(discontinued.headers.get('cache-control')).toBe('private, no-store, must-revalidate')
+    expect(mocks.storage.download).toHaveBeenCalledWith(`${SKF_ID}/${SKF_ID}.webp`)
+
+    // Consent withdrawal is checked on every request. Any shared copy would
+    // outlive the withdrawal, so the response is never publicly cacheable.
+    mocks.athlete = athlete({ status: 'discontinued', photoConsent: false, photoUrl: `${SKF_ID}/${SKF_ID}.webp` })
+    mocks.storage.download.mockClear()
+    const withdrawn = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
+    expect(withdrawn.status).toBe(404)
+    expect(withdrawn.headers.get('cache-control')).toBe('private, no-store, must-revalidate')
+    expect(mocks.storage.download).not.toHaveBeenCalled()
   })
 
   it('rejects cross-student, traversal, and arbitrary external photo references without reading another object', async () => {
@@ -267,7 +304,9 @@ describe('C4 profile-photo upload and delivery', () => {
       mocks.storage.download.mockClear()
       const response = await GET(getPhoto(), { params: Promise.resolve({ skfId: SKF_ID }) })
       expect(response.status).toBe(200)
-      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+      // An unapproved reference resolves to the generic fallback, never the
+      // referenced object. The fallback identifies nobody, so it may be cached.
+      expect(response.headers.get('cache-control')).toBe(PUBLIC_FALLBACK_PHOTO_CACHE)
       expect(mocks.storage.download).not.toHaveBeenCalled()
     }
   })

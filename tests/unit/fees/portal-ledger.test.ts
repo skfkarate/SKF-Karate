@@ -180,7 +180,7 @@ describe('portal fee ledger', () => {
     }))
   })
 
-  it('shows the temporary black belt installment amount for assigned candidates', async () => {
+  it('shows the stored monthly amount without applying the retired black belt installment override', async () => {
     vi.setSystemTime(new Date('2026-06-10T00:00:00.000Z'))
     state.feeRows = [
       {
@@ -190,6 +190,25 @@ describe('portal fee ledger', () => {
     ]
 
     const ledger = await FeeLedgerService.getPortalLedger('SKF20HE001', 2026)
+
+    expect(ledger.entries[0]).toEqual(expect.objectContaining({
+      amount: 400,
+      sourceLabel: '',
+    }))
+    expect(ledger.summary.totalDue).toBe(400)
+  })
+
+  it('preserves stored historical due rows and their source label exactly as recorded', async () => {
+    vi.setSystemTime(new Date('2026-10-10T00:00:00.000Z'))
+    state.feeRows = [
+      {
+        ...monthlyFeeRow('October', 'due', 2000),
+        skfId: 'SKF21HE003',
+        sourceLabel: 'Black Belt Exam Installment',
+      },
+    ]
+
+    const ledger = await FeeLedgerService.getPortalLedger('SKF21HE003', 2026)
 
     expect(ledger.entries[0]).toEqual(expect.objectContaining({
       amount: 2000,

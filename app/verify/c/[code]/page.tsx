@@ -1,208 +1,99 @@
 import Link from 'next/link'
-import {
-  BadgeCheck,
-  CalendarClock,
-  Clock3,
-  IdCard,
-  ShieldCheck,
-  UserRound,
-  XCircle,
-} from 'lucide-react'
-
-import type { CertificateData } from '@/lib/certificates/CertificateRenderer'
-import { CertificateRenderer } from '@/lib/certificates/CertificateRenderer'
-import { publicCertificateStatusLabel } from '@/lib/certificates/registration'
+import { verifyCertificate } from '@/lib/certificates/registry'
 import { buildNoIndexMetadata } from '@/data/constants/seo'
-import { CertificatePublishingCountdown } from './CertificatePublishingCountdown'
+import { buildPortalLoginUrl } from '@/lib/server/auth/portal-callback'
+import { isPublicCertificateStatus, publicCertificateStatusLabel } from '@/lib/certificates/registration'
 import './certificate-publishing.css'
 
-const CERTIFICATE_PUBLISH_TARGET_ISO = '2026-07-19T00:00:00+05:30'
+export const metadata = buildNoIndexMetadata('/verify/c', 'SKF Certificate Registry verification')
 
-export const metadata = buildNoIndexMetadata(
-  '/verify/c',
-  'Official SKF Karate certificate verification with certificate registration number, QR code, student identity, and program authenticity.'
-)
+type Props = { params: Promise<{ code: string }> }
 
-/* ─── Invalid / Not Found State ─── */
-function InvalidCertificate({ reason }: { reason?: string }) {
-  return (
-    <div className="cv-page">
-      <div className="cv-orb cv-orb--1" />
-      <div className="cv-orb cv-orb--2" />
-      <div className="cv-orb cv-orb--3" />
-      <div className="cv-card">
-        <div className="cv-card__shine" />
-
-        <div style={{ textAlign: 'center' }}>
-          <div className="cv-seal" style={{ background: 'linear-gradient(135deg, #fca5a5, #ef4444)' }}>
-            <XCircle size={32} />
-          </div>
-
-          <div className="cv-hero">
-            <h1 className="cv-hero__title">Certificate Not Verified</h1>
-            <p className="cv-hero__subtitle">
-              {reason || 'We could not verify this certificate in the official SKF Karate registry.'}
-            </p>
-          </div>
-
-          <div className="cv-divider" />
-
-          <div className="cv-details">
-            <div className="cv-detail-row">
-              <ShieldCheck size={18} />
-              <div className="cv-detail-row__content">
-                <span className="cv-detail-row__label">What to check</span>
-                <span className="cv-detail-row__value">The QR code was scanned completely and the certificate has been officially issued by SKF Karate.</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="cv-actions" style={{ gap: '0.75rem', flexWrap: 'wrap' }}>
-            <Link href="/verify" className="cv-btn cv-btn--primary">Try Manual Search</Link>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
+function statusCopy(status: string, valid: boolean) {
+  if (status === 'draft') return { title: 'Registered, not yet issued', tone: 'pending', body: 'This registration number exists in the SKF Certificate Registry, but the certificate has not been issued as an awarded qualification.' }
+  if (status === 'revoked') return { title: 'Certificate revoked', tone: 'bad', body: 'This certificate was revoked by authorized SKF administration. Contact SKF administration for clarification.' }
+  if (status === 'void') return { title: 'Certificate void', tone: 'bad', body: 'This certificate record was voided before valid issuance. It is not an awarded certificate.' }
+  if (status === 'superseded') return { title: 'Certificate superseded / reissued', tone: 'warn', body: 'This certificate has been superseded by a replacement record. Use the latest official certificate reference provided by SKF administration.' }
+  if (valid || isPublicCertificateStatus(status as never)) return { title: status === 'reissued' ? 'Valid reissued certificate' : 'Valid certificate', tone: 'good', body: 'This certificate is registered in the official SKF Certificate Registry.' }
+  return { title: publicCertificateStatusLabel(status), tone: 'warn', body: 'This certificate record could not be confirmed as a valid issued certificate.' }
 }
 
-/* ─── Data Loader ─── */
-async function loadCertificate(code: string) {
-  const renderer = new CertificateRenderer()
-
+export default async function VerifyCertificatePage({ params }: Props) {
+  const { code } = await params
+  let certificate: Awaited<ReturnType<typeof verifyCertificate>> | null = null
+  let unavailable = false
   try {
-    const data = await renderer.getDataByVerificationCode(code)
-    return { data, reason: undefined }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : ''
-    return {
-      data: null,
-      reason: message === 'CERTIFICATE_REVOKED'
-        ? 'This certificate exists, but it has been revoked by SKF Karate.'
-        : message === 'CERTIFICATE_VOID'
-          ? 'This certificate registration has been voided by SKF Karate.'
-          : message === 'CERTIFICATE_NOT_ISSUED'
-          ? 'This certificate is registered with SKF Karate, but it has not been published for public verification yet.'
-          : undefined,
-    }
+    certificate = await verifyCertificate(code)
+  } catch {
+    unavailable = true
   }
-}
 
-/* ─── Verified Certificate (Publishing Hold) ─── */
-function VerifiedCertificate({ data }: { data: CertificateData }) {
-  const firstName = data.studentName.split(/\s+/).filter(Boolean)[0] || 'Student'
-  const publishDate = new Date(CERTIFICATE_PUBLISH_TARGET_ISO).toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  })
-  const statusLabel = publicCertificateStatusLabel(data.status)
+  if (unavailable) {
+    return (
+      <main className="cv-page">
+        <div className="cv-card">
+          <p className="cv-chip">SKF Certificate Registry</p>
+          <h1>Verification temporarily unavailable</h1>
+          <p>The certificate registry could not be checked right now. This does not mean the certificate is invalid. Please try again shortly.</p>
+          <div className="cv-actions">
+            <Link className="cv-btn cv-btn--secondary" href="/verify">Try another search</Link>
+          </div>
+        </div>
+      </main>
+    )
+  }
+
+  if (!certificate) {
+    return (
+      <main className="cv-page">
+        <div className="cv-card">
+          <p className="cv-chip">SKF Certificate Registry</p>
+          <h1>Certificate not found</h1>
+          <p>No certificate record matches this registration number or QR reference. Check the number carefully and try again.</p>
+          <div className="cv-actions">
+            <Link className="cv-btn cv-btn--secondary" href="/verify">Search certificate number</Link>
+          </div>
+        </div>
+      </main>
+    )
+  }
+
+  const copy = statusCopy(certificate.status, certificate.valid)
+  const signInHref = buildPortalLoginUrl(`/portal/certificates?certificate=${encodeURIComponent(certificate.certificateNumber)}`)
 
   return (
-    <div className="cv-page">
-      <div className="cv-orb cv-orb--1" />
-      <div className="cv-orb cv-orb--2" />
-      <div className="cv-orb cv-orb--3" />
+    <main className="cv-page">
       <div className="cv-card">
-        <div className="cv-card__shine" />
+        <p className="cv-chip">SKF Certificate Registry</p>
+        <h1>{copy.title}</h1>
+        <p>{copy.body}</p>
 
-        {/* Seal */}
-        <div style={{ textAlign: 'center' }}>
-          <div className="cv-seal" aria-hidden="true">
-            <ShieldCheck size={32} />
+        <dl className="cv-details">
+          <div><dt>Registration number</dt><dd>{certificate.certificateNumber}</dd></div>
+          <div><dt>Status</dt><dd>{publicCertificateStatusLabel(certificate.status)}</dd></div>
+          {certificate.recipientName && <div><dt>Recipient</dt><dd>{certificate.recipientName}</dd></div>}
+          {certificate.qualification && <div><dt>Qualification</dt><dd>{certificate.qualification}</dd></div>}
+          {certificate.issueDate && <div><dt>Issue date</dt><dd>{certificate.issueDate.slice(0, 10)}</dd></div>}
+          <div><dt>Issuing association</dt><dd>{certificate.issuer}</dd></div>
+        </dl>
+
+        {certificate.valid && (
+          <div className="cv-note">
+            {certificate.digitalDocument === 'available' && <p>A digital certificate document is available for the authorized certificate owner after sign-in.</p>}
+            {certificate.digitalDocument === 'temporarily_unavailable' && <p>The certificate is verified, but the digital document is temporarily unavailable. Please try again later or contact SKF administration.</p>}
+            {certificate.digitalDocument === 'unavailable' && <p>The certificate is verified. A digital document is not yet available for this record.</p>}
           </div>
+        )}
 
-          {/* Status Chip */}
-          <div className="cv-chip">
-            <BadgeCheck size={13} />
-            <span>{statusLabel} &bull; SKF Registry</span>
-          </div>
-        </div>
-
-        {/* Hero */}
-        <div className="cv-hero">
-          <h1 className="cv-hero__title">
-            {firstName}, your certificate is verified
-          </h1>
-          <p className="cv-hero__subtitle">
-            The online certificate view is being prepared and will be published here soon.
-          </p>
-
-          <div className="cv-date-chip" style={{ display: 'inline-flex' }}>
-            <Clock3 size={13} />
-            <span>Expected: {publishDate}</span>
-          </div>
-        </div>
-
-        {/* Countdown */}
-        <div className="cv-countdown-section">
-          <CertificatePublishingCountdown targetIso={CERTIFICATE_PUBLISH_TARGET_ISO} />
-        </div>
-
-        <div className="cv-divider" />
-
-        {/* Details */}
-        <div className="cv-details">
-          <div className="cv-detail-row">
-            <UserRound size={17} />
-            <div className="cv-detail-row__content">
-              <span className="cv-detail-row__label">Student</span>
-              <span className="cv-detail-row__value">{data.studentName}</span>
-            </div>
-          </div>
-
-          <div className="cv-detail-row">
-            <IdCard size={17} />
-            <div className="cv-detail-row__content">
-              <span className="cv-detail-row__label">Certificate</span>
-              <span className="cv-detail-row__value">{data.certificateNumber}</span>
-            </div>
-          </div>
-
-          <div className="cv-detail-row">
-            <ShieldCheck size={17} />
-            <div className="cv-detail-row__content">
-              <span className="cv-detail-row__label">Certificate Status</span>
-              <span className="cv-detail-row__value">{statusLabel}</span>
-            </div>
-          </div>
-
-          {data.beltLevel && (
-            <div className="cv-detail-row">
-              <BadgeCheck size={17} />
-              <div className="cv-detail-row__content">
-                <span className="cv-detail-row__label">Promoted Rank</span>
-                <span className="cv-detail-row__value">{data.beltLevel}</span>
-              </div>
-            </div>
-          )}
-
-          <div className="cv-detail-row">
-            <CalendarClock size={17} />
-            <div className="cv-detail-row__content">
-              <span className="cv-detail-row__label">Date</span>
-              <span className="cv-detail-row__value">{data.completionDate}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* CTA */}
         <div className="cv-actions">
-          <Link href={`/athlete/${data.skfId}`} className="cv-btn cv-btn--primary">
-            View Athlete Profile
-          </Link>
+          {certificate.valid && certificate.digitalDocument === 'available' && (
+            <Link className="cv-btn cv-btn--primary" href={signInHref}>Sign in to view certificate</Link>
+          )}
+          <Link className="cv-btn cv-btn--secondary" href="/verify">Verify another certificate</Link>
         </div>
+
+        <p className="cv-footnote">This page confirms registry status only. Certificate artwork is shown only to the authorized owner or authorized SKF administration after sign-in.</p>
       </div>
-    </div>
+    </main>
   )
-}
-
-/* ─── Route Handler ─── */
-export default async function VerifyCodePage({ params }: { params: Promise<{ code: string }> | { code: string } }) {
-  const { code } = await Promise.resolve(params)
-  const result = await loadCertificate(code)
-
-  if (!result.data) return <InvalidCertificate reason={result.reason} />
-
-  return <VerifiedCertificate data={result.data} />
 }

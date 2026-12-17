@@ -99,7 +99,7 @@ if (loggedIn) {
   /* ── Portal navigation ───────────────────────────────────────────────── */
   const portalPaths = [
     '/portal/dashboard', '/portal/journey', '/portal/fees', '/portal/events',
-    '/portal/credits', '/portal/timetable', '/portal/blackbelt', '/portal/videos',
+    '/portal/credits', '/portal/timetable', '/portal/videos',
   ]
   for (const path of portalPaths) {
     const response = await page.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded', timeout: 60000 })

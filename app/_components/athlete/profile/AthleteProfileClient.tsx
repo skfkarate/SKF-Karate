@@ -78,12 +78,21 @@ type NextEvent = {
   branch?: string
 }
 
+type PublicCertification = {
+  certificateNumber: string
+  qualification: string | null
+  issueDate: string | null
+  status: string
+  verifyHref: string
+}
+
 type AthleteProfileClientProps = {
   athleteInfo: AthleteInfo
   categories?: CompetitionCategory[]
   nextEvents?: NextEvent[]
   beltExaminations?: Array<{ date: string; belt: string; grade: string; examiner: string; dojo: string; result: string }>
   specialEvents?: Array<{ date: string; title: string; type: string; location: string }>
+  certifications?: PublicCertification[]
   beltColors?: Record<string, string>
   isDashboardContext?: boolean
 }
@@ -529,6 +538,46 @@ function BeltJourney({ beltExaminations, beltColors }: { beltExaminations: { dat
 /* ═══════════════════════════════════════════════════════════════════════
    SPECIAL EVENTS — compact table, View column portal-only
    ═══════════════════════════════════════════════════════════════════════ */
+function PublicCertificationsSection({ certifications }: { certifications: PublicCertification[] }) {
+  if (!certifications.length) return null
+  return (
+    <section id="certifications" className="ap-section ap-animate-in ap-delay-3">
+      <SectionHeader icon={<Shield size={16} />} label="Public Certification Records" />
+      <div className="ap-panel">
+        <p className="surface-meta" style={{ margin: '0 0 0.75rem', color: 'rgba(255,255,255,0.55)', fontSize: '0.8rem' }}>
+          Registry-only records. Certificate artwork and personal documents are available only to the certificate owner and authorized staff.
+        </p>
+        <div className="ap-tbl-wrap">
+          <table className="ap-tbl">
+            <thead>
+              <tr>
+                <th style={{ width: '28%' }}>Certificate</th>
+                <th style={{ width: '30%' }}>Qualification</th>
+                <th style={{ width: '22%' }}>Issued</th>
+                <th style={{ width: '20%' }}>Verification</th>
+              </tr>
+            </thead>
+            <tbody>
+              {certifications.map((record) => (
+                <tr key={record.certificateNumber}>
+                  <td style={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{record.certificateNumber}</td>
+                  <td>{record.qualification || '—'}</td>
+                  <td className="ap-tbl__date">{record.issueDate || '—'}</td>
+                  <td>
+                    <Link href={record.verifyHref} style={{ color: '#ffe49a', fontSize: '0.78rem', fontWeight: 600 }}>
+                      Public registry record
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  )
+}
+
 function SpecialEventsSection({ specialEvents, isDashboardContext = false }: { specialEvents: { date: string; title: string; type: string; location: string }[]; isDashboardContext?: boolean }) {
   if (!specialEvents || specialEvents.length === 0) return null
   const sorted = [...specialEvents].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
@@ -586,7 +635,7 @@ function SpecialEventsSection({ specialEvents, isDashboardContext = false }: { s
    MAIN EXPORT
    ═══════════════════════════════════════════════════════════════════════ */
 export default function AthleteProfileClient({
-  athleteInfo, categories = [], nextEvents = [], beltExaminations = [], specialEvents = [], beltColors = {}, isDashboardContext = false
+  athleteInfo, categories = [], nextEvents = [], beltExaminations = [], specialEvents = [], certifications = [], beltColors = {}, isDashboardContext = false
 }: AthleteProfileClientProps) {
   const [modalOpen, setModalOpen] = useState(false)
   const [selectedEnrollmentId, setSelectedEnrollmentId] = useState<string | null>(null)
@@ -641,6 +690,7 @@ export default function AthleteProfileClient({
         <TabbedCompetitions categories={categories} isDashboardContext={isDashboardContext} />
 
         <BeltJourney beltExaminations={beltExaminations} beltColors={beltColors} />
+        <PublicCertificationsSection certifications={certifications} />
         <SpecialEventsSection specialEvents={specialEvents} isDashboardContext={isDashboardContext} />
       </div>
 

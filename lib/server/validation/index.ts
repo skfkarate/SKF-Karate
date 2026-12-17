@@ -1,3 +1,4 @@
+import { canonicalDanQualification } from '@/lib/grading/qualifications'
 import { ApiError } from '../api'
 import { BELTS } from '@/data/constants/belts'
 import {
@@ -512,6 +513,7 @@ function normaliseParticipant(participant: unknown, index: number) {
   )
 
   return {
+    ...(value.qualificationTarget != null ? { qualificationTarget: canonicalDanQualification(value.qualificationTarget) } : {}),
     id: optionalString(value.id, `Participant ${index + 1} id`, { max: 80 }),
     athleteId: optionalString(value.athleteId, `Participant ${index + 1} athlete id`, {
       max: 80,
@@ -557,7 +559,14 @@ function normaliseParticipant(participant: unknown, index: number) {
   }
 }
 
-function normaliseEventResult(result: unknown, index: number, eventType: unknown) {
+function examinationAwardValue(value: unknown, label: string, category?: 'C' | 'D' | null, target?: string | null) {
+  if (category !== 'D') return enumValue(value, label, EVENT_BELT_VALUE_SET)
+  const canonical = canonicalDanQualification(value)
+  if (!canonical || !target || canonical !== target) throw new ApiError(400, `${label} must match the explicit Dan examination target.`)
+  return canonical
+}
+
+function normaliseEventResult(result: unknown, index: number, eventType: unknown, certificateCategory?: 'C' | 'D' | null, qualificationTarget?: string | null) {
   const value = ensureObject(result, `Result ${index + 1}`)
   const normalizedType = normalizeEventTypeValue(eventType)
   const allowedResults: Set<string> =
@@ -690,11 +699,7 @@ function normaliseEventResult(result: unknown, index: number, eventType: unknown
       grade: optionalString(value.grade, `Result ${index + 1} grade`, { max: 80 }),
       beltAwarded:
         resultValue === 'pass'
-          ? enumValue(
-              value.beltAwarded || value.promotion || EVENT_BELT_VALUES[0],
-              `Result ${index + 1} belt awarded`,
-              EVENT_BELT_VALUE_SET
-            )
+          ? examinationAwardValue(value.beltAwarded || value.promotion || EVENT_BELT_VALUES[0], `Result ${index + 1} belt awarded`, certificateCategory, qualificationTarget)
           : '',
       promotionType,
       doublePromotion: promotionType === 'double',
@@ -721,11 +726,7 @@ function normaliseEventResult(result: unknown, index: number, eventType: unknown
     result: resultValue,
     beltAwarded:
       resultValue === 'pass'
-        ? enumValue(
-            value.beltAwarded || EVENT_BELT_VALUES[0],
-            `Result ${index + 1} belt awarded`,
-            EVENT_BELT_VALUE_SET
-          )
+        ? examinationAwardValue(value.beltAwarded || EVENT_BELT_VALUES[0], `Result ${index + 1} belt awarded`, certificateCategory, qualificationTarget)
         : '',
     promotionType,
     doublePromotion: promotionType === 'double',
@@ -899,12 +900,32 @@ export function validateEventPayload(payload: unknown) {
     throw new ApiError(400, 'Slug may only contain lowercase letters, numbers, and hyphens.')
   }
 
+  const certificateCategory = value.certificateCategory == null ? value.certificateCategory as null | undefined : enumValue(value.certificateCategory, 'Certificate category', new Set(['C', 'D'])) as 'C' | 'D'
+  const qualificationTarget = value.qualificationTarget == null ? value.qualificationTarget as null | undefined : canonicalDanQualification(value.qualificationTarget)
+  if (value.qualificationTarget != null && (!qualificationTarget || certificateCategory !== 'D' || type !== 'grading')) {
+    throw new ApiError(400, 'An explicit Dan qualification target requires a Dan grading event.')
+  }
+
   const participants = Array.isArray(value.participants)
     ? value.participants.map(normaliseParticipant)
     : []
+  const targets = new Map<string, string>()
+  if (certificateCategory === 'D') {
+    if (type !== 'grading') throw new ApiError(400, 'Dan registration requires a grading event.')
+    for (const participant of participants) {
+      const target = qualificationTarget ?? participant.qualificationTarget
+      if (!target || targets.has(participant.skfId) ||
+        (participant.qualificationTarget && participant.qualificationTarget !== target)) {
+        throw new ApiError(400, 'Each Dan candidate requires one matching target grade.')
+      }
+      targets.set(participant.skfId, target)
+    }
+  }
   const results = Array.isArray(value.results)
-    ? value.results.map((entry: unknown, index: number) => normaliseEventResult(entry, index, type))
+    ? value.results.map((entry: unknown, index: number) => normaliseEventResult(entry, index, type, certificateCategory,
+      qualificationTarget ?? targets.get(String((entry as { skfId?: string })?.skfId || ''))))
     : []
+
 
   return {
     id: optionalString(value.id, 'Event id', { max: 80 }),
@@ -927,6 +948,8 @@ export function validateEventPayload(payload: unknown) {
     affiliatedBody: optionalString(value.affiliatedBody, 'Affiliated body', {
       max: 80,
     }),
+    certificateCategory,
+    qualificationTarget,
     hostingBranch: optionalString(value.hostingBranch, 'Hosting branch', { max: 120 }),
     isPublished: booleanValue(value.isPublished, false),
     isFeatured: booleanValue(value.isFeatured, false),

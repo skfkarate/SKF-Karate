@@ -17,24 +17,27 @@ import {
 import { filterPublicAchievements } from '@/lib/utils/athlete-achievements'
 
 describe('profile photo visibility', () => {
-  it('requires public, active AND explicit consent', () => {
+  it('requires explicit approval AND consent; discontinuation is not a gate', () => {
     expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active', photoConsent: true })).toBe(true)
+    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'discontinued', photoConsent: true })).toBe(true)
     // A public profile without consent is not sufficient.
     expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active', photoConsent: false })).toBe(false)
-    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active' })).toBe(false)
-    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'inactive', photoConsent: true })).toBe(false)
+    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'inactive' })).toBe(false)
     expect(isProfilePhotoPubliclyVisible({ isPublic: false, status: 'active', photoConsent: true })).toBe(false)
   })
 
   it('treats a missing consent as withdrawn when the profile is otherwise public', () => {
     expect(isPhotoConsentWithdrawn({ isPublic: true, status: 'active', photoConsent: false })).toBe(true)
-    expect(isPhotoConsentWithdrawn({ isPublic: true, status: 'active' })).toBe(true)
+    expect(isPhotoConsentWithdrawn({ isPublic: true, status: 'discontinued' })).toBe(true)
     expect(isPhotoConsentWithdrawn({ isPublic: true, status: 'active', photoConsent: true })).toBe(false)
+    expect(isPhotoConsentWithdrawn({ isPublic: false, status: 'active' })).toBe(false)
   })
 
-  it('forces revalidation when consent is withdrawn', () => {
+  it('forces revalidation even for an approved, visible photo', () => {
     const visible = profilePhotoCacheHeaders(true)
     expect(visible['Cache-Control']).toBe(PUBLIC_ATHLETE_PHOTO_CACHE)
+    expect(visible['Cache-Control']).toContain('no-store')
+    expect(visible['Cache-Control']).toContain('private')
 
     const withdrawn = profilePhotoCacheHeaders(false)
     expect(withdrawn['Cache-Control']).toContain('no-store')

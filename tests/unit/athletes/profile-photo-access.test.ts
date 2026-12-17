@@ -7,11 +7,14 @@ import {
 } from '@/lib/server/profile-photo-access'
 
 describe('profile photo public visibility', () => {
-  it('is visible only for public, active athletes', () => {
+  it('requires explicit approval and consent, never training status', () => {
+    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active', photoConsent: true })).toBe(true)
+    // Discontinuation must not hide an approved, consented photograph.
+    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'inactive', photoConsent: true })).toBe(true)
+    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'discontinued', photoConsent: true })).toBe(true)
     expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active' })).toBe(false)
-    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'inactive' })).toBe(false)
-    expect(isProfilePhotoPubliclyVisible({ isPublic: false, status: 'active' })).toBe(false)
-    expect(isProfilePhotoPubliclyVisible({ isPublic: false, status: 'inactive' })).toBe(false)
+    expect(isProfilePhotoPubliclyVisible({ isPublic: true, status: 'inactive', photoConsent: false })).toBe(false)
+    expect(isProfilePhotoPubliclyVisible({ isPublic: false, status: 'active', photoConsent: true })).toBe(false)
   })
 
   it('treats missing athletes and missing flags as non-public', () => {
@@ -20,18 +23,11 @@ describe('profile photo public visibility', () => {
     expect(isProfilePhotoPubliclyVisible({})).toBe(false)
   })
 
-  it('publishes only with explicit consent', () => {
-    expect(
-      isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active', photoConsent: true })
-    ).toBe(true)
-    expect(
-      isProfilePhotoPubliclyVisible({ isPublic: true, status: 'active', photoConsent: false })
-    ).toBe(false)
-  })
-
-  it('treats a withdrawn consent on a public/active profile as withdrawn', () => {
+  it('treats a withdrawn consent on an approved profile as withdrawn', () => {
     expect(isPhotoConsentWithdrawn({ isPublic: true, photoConsent: false })).toBe(true)
-    expect(isPhotoConsentWithdrawn({ status: 'active', photoConsent: null })).toBe(true)
+    expect(isPhotoConsentWithdrawn({ isPublic: true, status: 'inactive', photoConsent: null })).toBe(true)
+    // A non-public profile is not a "withdrawal"; there is no public photo.
+    expect(isPhotoConsentWithdrawn({ status: 'active', photoConsent: null })).toBe(false)
     expect(isPhotoConsentWithdrawn({ isPublic: true, photoConsent: true })).toBe(false)
     expect(isPhotoConsentWithdrawn(null)).toBe(false)
   })

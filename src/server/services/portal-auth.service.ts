@@ -1,5 +1,5 @@
 import { createJWT, buildPortalCookie } from '@/lib/server/auth/portal'
-import { isEligiblePortalAthlete } from '@/lib/server/auth/portal-athlete'
+import { isEligiblePortalAthlete, isEligiblePortalCertificateOwner } from '@/lib/server/auth/portal-athlete'
 import { resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import { getAthleteBySkfIdLive, getAthletesByPhonesLive } from '@/lib/server/repositories/athletes-live'
 import { supabaseAdmin } from '@/lib/server/supabase'
@@ -76,18 +76,23 @@ export class PortalAuthService {
     }
 
     if (!isEligiblePortalAthlete(athlete)) {
-      await recordSiteAnalyticsEvent({
-        eventType: 'portal_login_failed',
-        path: '/portal/login',
-        pageTitle: 'Athlete Portal Login',
-        referrer: requestMeta.referrer,
-        skfId: normalizedId,
-        metadata: { reason: 'inactive-athlete', status: athlete.status || null },
-        userAgent: requestMeta.userAgent,
-        ipAddress: requestMeta.ipAddress,
-      })
+      // Former/discontinued students may authenticate only to access their own earned certificates.
+      // No other portal permissions are granted by this session unless separately authorized.
+      if (!isEligiblePortalCertificateOwner(athlete)) {
+        await recordSiteAnalyticsEvent({
+          eventType: 'portal_login_failed',
+          path: '/portal/login',
+          pageTitle: 'Athlete Portal Login',
+          referrer: requestMeta.referrer,
+          skfId: normalizedId,
+          metadata: { reason: 'inactive-athlete', status: athlete.status || null },
+          userAgent: requestMeta.userAgent,
+          ipAddress: requestMeta.ipAddress,
+        })
 
-      throw new AuthenticationError('Portal access is not active for this athlete. Please contact your Branch Sensei.')
+        throw new AuthenticationError('Portal access is not active for this athlete. Please contact your Branch Sensei.')
+      }
+      // Allow certificate-owner auth; route guards will limit access.
     }
 
     const token = createJWT({

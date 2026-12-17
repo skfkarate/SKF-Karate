@@ -131,11 +131,6 @@ vi.mock('@/lib/server/repositories/gallery-live', () => ({
   updateGalleryPhoto: vi.fn(),
 }))
 
-vi.mock('@/lib/server/repositories/blackbelt-live', () => ({
-  getAllBBCandidatesAcrossPrograms: vi.fn(async () => []),
-  updateBBCandidateAdmin: vi.fn(),
-}))
-
 vi.mock('@/src/server/services/admission.service', () => ({
   AdmissionService: {},
 }))
@@ -252,6 +247,27 @@ describe('event registration authority', () => {
       id: 'evt_reg',
       participants: (payload.participants as unknown[]) ?? [],
     }))
+  })
+
+  it('keeps Dan attendance attached to the assigned athlete, participant ID and target', async () => {
+    const candidate = {
+      id: 'stable', athleteId: 'ath_mp_1', skfId: 'SKF26MP001',
+      athleteName: 'Asha Rao', qualificationTarget: 'Shodan',
+    }
+    mocks.getEventByIdAdminLive.mockResolvedValue({
+      ...eventFixture([candidate]), type: 'grading', certificateCategory: 'D',
+    })
+    const update = (skfId: string, athleteId: string) => POST(request('upsert_event_registration', {
+      eventId: 'evt_reg', registration: {
+        participantId: 'stable', skfId, athleteId, attendance: 'present', qualificationTarget: 'Nidan',
+      },
+    }))
+    expect((await update('SKF26HH001', 'ath_hero_1')).status).toBe(400)
+    expect(mocks.updateEventRecordLive).not.toHaveBeenCalled()
+    expect((await update(candidate.skfId, candidate.athleteId)).status).toBe(200)
+    expect(mocks.updateEventRecordLive.mock.calls[0][1]).toMatchObject({
+      participants: [expect.objectContaining({ ...candidate, registrationAttendance: 'present' })],
+    })
   })
 
   it('registers a student using the authoritative identity and computed age', async () => {

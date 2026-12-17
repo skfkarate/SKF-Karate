@@ -1,3 +1,5 @@
+import { canonicalBranchSlug } from '@/data/constants/branches'
+
 /**
  * Shared branch-scope authority.
  *
@@ -49,4 +51,17 @@ export function canAccessBranch(scopeInput: unknown, branch?: string | null) {
   const scope = branchScopeKey(scopeInput)
   if (!scope) return false
   return branchAccessKey(branch) === scope
+}
+
+/**
+ * Fail-closed canonical branch comparison used by staff integrations.
+ * Explicit global scopes may see all branches; blank or missing scope never
+ * becomes global.
+ */
+export function canAccessBranchForScope(scope: string | undefined, branch: string | undefined) {
+  const value = String(scope || '').trim().toLowerCase()
+  if (['all', 'global', 'both'].includes(value)) return true
+  if (!value || !branch) return false
+  const normalize = (input: string) => canonicalBranchSlug(input) || input.trim().toLowerCase()
+  return normalize(value) === normalize(branch)
 }

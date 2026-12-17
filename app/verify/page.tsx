@@ -37,15 +37,15 @@ export default function CertificateSearchPage() {
             if (!response.ok) {
                 setError(
                     response.status === 404
-                        ? 'No published certificate matches that number or code.'
+                        ? 'No certificate record matches that number or code.'
                         : 'Certificate lookup failed. Please try again.'
                 )
                 return
             }
 
-            const target = payload?.verificationCode || payload?.certificateNumber
+            const target = payload?.certificateNumber
             if (!target) {
-                setError('No published certificate matches that number or code.')
+                setError('No certificate record matches that number or code.')
                 return
             }
 
@@ -71,8 +71,8 @@ export default function CertificateSearchPage() {
                         Certificate <span className="text-gradient">Verification</span>
                     </h1>
                     <p className="verify-subtitle">
-                        Enter a certificate number or QR verification code. Verified records open the same
-                        official SKF certificate status page used by QR scans.
+                        Enter a certificate registration number or QR reference. Results show official registry
+                        verification details only. Certificate artwork is available only to the authorized owner after sign-in.
                     </p>
                 </div>
 
@@ -88,7 +88,7 @@ export default function CertificateSearchPage() {
                             <Search className="verify-search-icon" size={24} />
                             <input 
                                 type="text" 
-                                placeholder="ex. SKF-C-000001"
+                                placeholder="SKF-C-010016 or SKF-D-010017"
                                 value={query}
                                 onChange={e => setQuery(e.target.value)}
                                 className="verify-input"

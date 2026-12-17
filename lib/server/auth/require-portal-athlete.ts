@@ -6,12 +6,13 @@ import { COOKIE_NAME, verifyJWT } from '@/lib/server/auth/portal'
 import {
   buildCanonicalPortalSession,
   isEligiblePortalAthlete,
+  isEligiblePortalCertificateOwner,
 } from '@/lib/server/auth/portal-athlete'
 import { buildPortalLoginUrl } from '@/lib/server/auth/portal-callback'
 import { resolveServerAthleteProfilePhoto } from '@/lib/server/profile-photos'
 import { getAthleteBySkfIdLive } from '@/lib/server/repositories/athletes-live'
 
-export const getPortalAthleteFromCookies = cache(async function getPortalAthleteFromCookies() {
+export const getPortalAthleteFromCookies = cache(async function getPortalAthleteFromCookies(options: { allowCertificateOwner?: boolean } = {}) {
   const cookieStore = await cookies()
   const token = cookieStore.get(COOKIE_NAME)?.value
   const session = token ? verifyJWT(token) : null
@@ -21,7 +22,10 @@ export const getPortalAthleteFromCookies = cache(async function getPortalAthlete
   }
 
   const athlete = await getAthleteBySkfIdLive(session.skfId)
-  if (!athlete || !isEligiblePortalAthlete(athlete)) {
+  const isActive = isEligiblePortalAthlete(athlete)
+  const isCertOwner = isEligiblePortalCertificateOwner(athlete)
+  const eligible = options.allowCertificateOwner ? isCertOwner : isActive
+  if (!athlete || !eligible) {
     return null
   }
 
@@ -31,11 +35,13 @@ export const getPortalAthleteFromCookies = cache(async function getPortalAthlete
       ...athlete,
       photoUrl: resolveServerAthleteProfilePhoto(athlete),
     },
+    isActive,
+    certificateOwnerOnly: !isActive && isCertOwner,
   }
 })
 
-export async function requirePortalAthlete(options: { redirectTo?: string; callbackUrl?: string } = {}) {
-  const result = await getPortalAthleteFromCookies()
+export async function requirePortalAthlete(options: { redirectTo?: string; callbackUrl?: string; allowCertificateOwner?: boolean } = {}) {
+  const result = await getPortalAthleteFromCookies({ allowCertificateOwner: options.allowCertificateOwner })
   if (!result) {
     redirect(options.redirectTo || (options.callbackUrl ? buildPortalLoginUrl(options.callbackUrl) : '/portal/login'))
   }
